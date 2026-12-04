@@ -6,16 +6,16 @@ from jax import numpy as jnp
 from automcmc import statistics
 
 def loop_fn(carry, x_flat):
-    round_step, round_stats = carry
-    round_step, round_stats = statistics.record_post_sample_stats(
-        round_step,
+    counters, round_stats = carry
+    counters, round_stats = statistics.record_post_sample_stats(
+        counters,
         round_stats,
         1.0,
         1.0,
         True,
         x_flat
     )
-    return (round_step, round_stats), None
+    return (counters, round_stats), None
 
 class TestStatistics(unittest.TestCase):
 
@@ -25,13 +25,14 @@ class TestStatistics(unittest.TestCase):
         xs = jax.random.normal(jax.random.key(5), (n_samples, dim))
 
         # test diag case
+        counters = statistics.Counters()
         round_stats = statistics.make_round_stats(jnp.ones(dim), (dim,))
-        round_step, round_stats = jax.lax.scan(
+        counters, round_stats = jax.lax.scan(
             loop_fn,
-            (0, round_stats),
+            (counters, round_stats),
             xs= xs
         )[0]
-        self.assertEqual(n_samples, round_step)
+        self.assertEqual(n_samples, counters.round_step)
         self.assertTrue(
             jnp.allclose(
                 round_stats.sample_mean,
@@ -48,13 +49,14 @@ class TestStatistics(unittest.TestCase):
         )
 
         # test dense case
+        counters = statistics.Counters()
         round_stats = statistics.make_round_stats(jnp.ones(dim), (dim,dim))
-        round_step, round_stats = jax.lax.scan(
+        counters, round_stats = jax.lax.scan(
             loop_fn,
-            (0, round_stats),
+            (counters, round_stats),
             xs= xs
         )[0]
-        self.assertEqual(n_samples, round_step)
+        self.assertEqual(n_samples, counters.round_step)
         self.assertTrue(
             jnp.allclose(
                 round_stats.sample_mean,

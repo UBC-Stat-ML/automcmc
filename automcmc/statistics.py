@@ -1,15 +1,30 @@
+from typing import NamedTuple
+
 import jax
 from jax.typing import ArrayLike
 from jax import numpy as jnp
 
-import chex
+from automcmc.preconditioning import (
+    Preconditioner,
+    is_dense,
+    adapt_base_precond_state
+)
 
-from automcmc.preconditioning import is_dense, adapt_base_precond_state
-
-@chex.dataclass(frozen=True)
-class RoundStats:
+class Counters(NamedTuple):
     """
-    A :class:`chex.dataclass` used for round-based adaptation. Its contents
+    A :class:`NamedTuple` used for relevant counters.
+    """
+
+    n_samples: ArrayLike = 0
+    """Total number of sample steps."""
+
+    round_step: ArrayLike = 0
+    """Number of steps within the round."""
+
+
+class RoundStats(NamedTuple):
+    """
+    A :class:`NamedTuple` used for round-based adaptation. Its contents
     are cleared at the end of each round.
     """
 
@@ -28,19 +43,23 @@ class RoundStats:
     sample_var: ArrayLike | None = None
     """Online variance estimate of the flattened sample field."""
 
-
 def make_round_stats(
-        prototype_x_flat,
-        sample_var_shape = None,
-        preconditioner = None
+        prototype_x_flat: ArrayLike,
+        sample_var_shape: tuple[int, ...] | None = None,
+        preconditioner: Preconditioner | None = None
     ):
+    """
+    Factory for :class:`NamedTuple` that uses hints to get the right dtypes
+    and shapes.
+    """
     if sample_var_shape is None:
+        assert preconditioner is not None
         sample_var_shape = (
             2*prototype_x_flat.shape
             if is_dense(preconditioner)
             else prototype_x_flat.shape
         )
-    return RoundStats().replace(
+    return RoundStats()._replace(
         sample_mean = jnp.zeros_like(prototype_x_flat),
         sample_var = jnp.zeros_like(prototype_x_flat, shape=sample_var_shape)
     )
@@ -51,13 +70,13 @@ def empty_round_stats(round_stats):
         sample_var_shape=jnp.shape(round_stats.sample_var)
     )
 
-def self_prod(sample_var, y):
-    return y * y if jnp.ndim(sample_var) == 1 else jnp.outer(y, y)
-
 def update_online_mean(prev_mean, new_x, np1):
     return prev_mean + (new_x - prev_mean) / np1
 
-# update round statistics
+def self_prod(sample_var, y):
+    return y * y if jnp.ndim(sample_var) == 1 else jnp.outer(y, y)
+
+# update statistics
 # use the "tracking-error" formula for updating means, based on the identity
 #     m_n+1 = (n*m_n + x_{n+1}) / (n+1) = ((n+1)*m_n + (x_{n+1}-m_n)) / (n+1)
 #           = m_n + (x_{n+1}-m_n)/(n+1)
@@ -82,22 +101,33 @@ def update_online_mean(prev_mean, new_x, np1):
 # Hence,
 #   v_1 = [0*0 + 0*(x_n+1 - 0)^T] / 1 = 0 = v_0
 def record_post_sample_stats(
-        round_step: ArrayLike,
+        counters: Counters,
         round_stats: RoundStats,
         avg_fwd_bwd_step_size: ArrayLike,
         acc_prob: ArrayLike,
         rev_pass: ArrayLike,
         x_flat: ArrayLike
-    ) -> tuple[ArrayLike, RoundStats]:
+    ) -> tuple[Counters, RoundStats]:
+    """
+    Update counters and round statistics after a sample step.
+    """
+
     # safe unpack
+    round_step = counters.round_step
     mean_step_size = round_stats.mean_step_size
     mean_acc_prob = round_stats.mean_acc_prob
     rev_rate = round_stats.rev_rate
     sample_mean = round_stats.sample_mean
     sample_var = round_stats.sample_var
 
-    # update online means
+    # update counters
     new_round_step = round_step + 1
+    counters = Counters(
+        n_samples = counters.n_samples + 1,
+        round_step = new_round_step
+    )
+
+    # update online means
     mean_step_size = update_online_mean(
         mean_step_size, avg_fwd_bwd_step_size, new_round_step
     )
@@ -121,7 +151,7 @@ def record_post_sample_stats(
         cent_x_self_prod
     )
 
-    return new_round_step, RoundStats(
+    return counters, RoundStats(
         mean_step_size = mean_step_size,
         mean_acc_prob = mean_acc_prob,
         rev_rate = rev_rate,

@@ -29,7 +29,9 @@ def ceil_log2(x):
     """
     Ceiling of log2(x). Guaranteed to be an integer.
     """
-    n_bits = jax.lax.clz(jnp.zeros_like(x))
+    dt = x.dtype
+    assert np.issubdtype(dt, np.integer)
+    n_bits = dt.itemsize * 8
     return n_bits - jax.lax.clz(x) - (jax.lax.population_count(x)==1)
 
 def numerically_safe_diff(x0, x1):
