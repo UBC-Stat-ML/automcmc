@@ -79,6 +79,19 @@ class AutoMCMCState:
     model's distribution.
     """
 
+def in_axes_builder(prototype_state: AutoMCMCState) -> AutoMCMCState:
+    """
+    Construct an `in_axes` argument for :func:`jax.vmap` that maps all fields
+    to their 0-th axis, except for counters which is passed as is. We leverage
+    the fact that the `in_axes` field can be passed a container tree prefix.
+
+    :param prototype_state: prototype_state (only used to get its class).
+    :return: an instance of :class:`AutoMCMCState` representing a tree prefix.
+    """
+    return type(prototype_state)(
+        **{k: (0 if k != "counters" else None) for k in prototype_state.keys()}
+    )
+
 class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
     """
     Interface for MCMC samplers that can be understood as automatically
@@ -262,7 +275,16 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
 
         # adjust the sampling function in case of vectorization
         if is_vectorized:
-            self._step_fn = jax.vmap(self._step_fn, in_axes=(0,None,None))
+            in_axes_state = in_axes_builder(initial_state)
+            print(in_axes_state)
+            self._step_fn = jax.vmap(
+                self._step_fn,
+                # handle model_args and kwargs
+                in_axes=(in_axes_state, None, None),
+                # this enforces the output Counters has the required singleton
+                # structure; see https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
+                out_axes=in_axes_state
+            )
 
         return initial_state
 
