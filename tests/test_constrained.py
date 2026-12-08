@@ -187,8 +187,8 @@ class TestConstrained(unittest.TestCase):
                         # due to nature of this problem, velocities are also
                         # rotating around, and therefore its density (std
                         # normal) should be preserved
-                        kernel.kinetic_energy(state_one, precond_state),
-                        kernel.kinetic_energy(state, precond_state),
+                        kernel.kinetic_energy_fn(state_one, precond_state),
+                        kernel.kinetic_energy_fn(state, precond_state),
                         delta = n_dim*tol
                     )
                     state_two = kernel.involution(

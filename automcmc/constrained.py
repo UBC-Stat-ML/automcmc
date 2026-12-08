@@ -500,7 +500,7 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         # return updated state
         return state._replace(x = x, idiosyncratic = lss)
 
-    def kinetic_energy(self, state, precond_state):
+    def kinetic_energy_fn(self, state, precond_state):
         return 0.5*jnp.dot(state.p_flat, state.p_flat)
 
     # sample and project to tangent space

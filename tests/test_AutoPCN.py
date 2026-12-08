@@ -65,7 +65,7 @@ class TestAutoPCN(unittest.TestCase):
                 return jnp.array(
                     (
                         sn.log_prior,
-                        -kernel.kinetic_energy(sn,precond_state),
+                        -kernel.kinetic_energy_fn(sn,precond_state),
                         sn.log_joint
                     )
                 )

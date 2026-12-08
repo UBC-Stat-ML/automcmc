@@ -79,7 +79,7 @@ class AutoPCN(autostep.AutoStep):
     # the underlying involutive sampler) is itself unaffected by the
     # involution. But even if it were, its distribution is uniform, so there is
     # no need to handle its energy here.
-    def kinetic_energy(self, state, precond_state):
+    def kinetic_energy_fn(self, state, precond_state):
         v_flat = state.p_flat
         return 0.5*jnp.dot(v_flat, v_flat)
 

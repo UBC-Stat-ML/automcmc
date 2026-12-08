@@ -12,12 +12,12 @@ from automcmc.automcmc import AutoMCMC
 
 class SliceSampler(AutoMCMC, metaclass=ABCMeta):
     """
-    Interface for defining slice sampling algorithms that leverage the 
+    Interface for defining slice sampling algorithms that leverage the
     univariate algorithm of Neal (2003). The `p_flat` component of the
     state dictates the direction along which the univariate sampler is
     applied. For example, by using one-hot vectors, we can implement
     either the deterministic or random scan versions. Similarly, by
-    drawing arbitrary directions at random, we can implement a 
+    drawing arbitrary directions at random, we can implement a
     Hit-and-Run slicer.
     """
     def __init__(
@@ -33,13 +33,13 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         :param args: Passed to the :class:`AutoMCMC` constructor.
         :param max_grow_steps: Maximum number of iterations of the stepping-out phase.
         :param init_window_size: Size of initial window. Internally we identify
-            this parameter with the step size in the :class:`AutoMCMC` 
+            this parameter with the step size in the :class:`AutoMCMC`
             interface.
         :param kwargs: Passed to the :class:`AutoMCMC` constructor.
         """
         super().__init__(*args, init_base_step_size=init_window_size, **kwargs)
         self.max_grow_steps = max_grow_steps
-    
+
     @staticmethod
     def in_slice(state, target_log_joint):
         return state.log_joint > target_log_joint
@@ -54,22 +54,22 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         x_flat_bwd = x_flat - p_flat*width*u
         x_bwd = unravel_fn(x_flat_bwd)
         x_fwd = unravel_fn(x_flat_bwd + p_flat*width)
-        
+
         # make new states, update their log joints, and return
         bwd_state = self.update_log_joint(
-            state._replace(x=x_bwd), precond_state
+            state.replace(x=x_bwd), precond_state
         )
         fwd_state = self.update_log_joint(
-            state._replace(x=x_fwd), precond_state
+            state.replace(x=x_fwd), precond_state
         )
         return bwd_state, fwd_state
 
     def grow_slice(
-            self, 
-            rng_key, 
-            bwd_state, 
-            fwd_state, 
-            target_log_joint, 
+            self,
+            rng_key,
+            bwd_state,
+            fwd_state,
+            target_log_joint,
             precond_state
         ):
         width = bwd_state.base_step_size
@@ -78,7 +78,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         # randomly allocate the budget
         max_grow_steps_bwd = random.randint(rng_key, (), 0, max_grow_steps)
         max_grow_steps_fwd = max_grow_steps - max_grow_steps_bwd
-        
+
         # loop condition
         def cond_fn(carry):
             state, budget = carry
@@ -90,14 +90,14 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             return jnp.logical_and(
                 budget>0, self.in_slice(state, target_log_joint)
             )
-        
+
         # grow function
         def body_fn(dx, carry):
             state, budget = carry
             x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
             x_new = unravel_fn(x_flat + dx)
             state = self.update_log_joint(
-                state._replace(x=x_new), precond_state
+                state.replace(x=x_new), precond_state
             )
             return (state, budget-1)
 
@@ -106,22 +106,22 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
 
         # grow bwd
         bwd_state, _ = lax.while_loop(
-            cond_fn, 
+            cond_fn,
             partial(body_fn, -fwd_dx),
             (bwd_state, max_grow_steps_bwd)
         )
 
         # grow fwd
         fwd_state, _ = lax.while_loop(
-            cond_fn, 
+            cond_fn,
             partial(body_fn, fwd_dx),
             (fwd_state, max_grow_steps_fwd)
         )
 
         return bwd_state, fwd_state
-    
+
     # slice shrinking
-    # recall that this algorithm repeatedly samples a point x in the 
+    # recall that this algorithm repeatedly samples a point x in the
     # segment [x_bwd, x_fwd] and updates these endpoints depending on the
     # location of the starting point x_0. Writing the endpoints as
     #    x_fwd = x_0 + s_f d => s_f = d^T(x_fwd-x_0)/|d|^2 = (d/|d|)^T[(x_fwd-x_0)/|d|]
@@ -134,18 +134,18 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
     #    s(u) := [s_b + u(s_f-s_b)]
     # so
     #    x = x_0 <=> s(u)=0
-    #    s_f >= s(u) > 0 <=> x_0 in [x, x_fwd] 
+    #    s_f >= s(u) > 0 <=> x_0 in [x, x_fwd]
     #                    => (s'_bwd, s'_fwd)=(s(u), s_fwd)
-    #    s_b <= s(u) < 0 <=> x_0 in [x_bwd, x] 
+    #    s_b <= s(u) < 0 <=> x_0 in [x_bwd, x]
     #                    => (s'_bwd, s'_fwd)=(s_bwd, s(u))
     # which are the update rules for the scalar steps
     def shrink_slice(
-            self, 
-            rng_key, 
-            init_state, 
-            bwd_state, 
-            fwd_state, 
-            target_log_joint, 
+            self,
+            rng_key,
+            init_state,
+            bwd_state,
+            fwd_state,
+            target_log_joint,
             precond_state
         ):
         # get scalar steps of the initial boundaries
@@ -154,7 +154,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         x_flat        = flatten_util.ravel_pytree(init_state.x)[0]
         p_flat        = fwd_state.p_flat
         p_flat_norm   = jnp.linalg.norm(p_flat)
-        unit_flat     = p_flat/p_flat_norm 
+        unit_flat     = p_flat/p_flat_norm
         init_step_bwd = jnp.dot(unit_flat, (x_flat_bwd-x_flat)/p_flat_norm)
         init_step_fwd = jnp.dot(unit_flat, (x_flat_fwd-x_flat)/p_flat_norm)
 
@@ -166,7 +166,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             step_new = step_bwd + u*(step_fwd-step_bwd)
             x_new = unravel_fn(x_flat + step_new*p_flat)
             new_state = self.update_log_joint(
-                new_state._replace(x = x_new), precond_state
+                new_state.replace(x = x_new), precond_state
             )
             step_bwd = jnp.where(step_new<0, step_new, step_bwd)
             step_fwd = jnp.where(step_new>0, step_new, step_fwd)
@@ -190,36 +190,36 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
                     )
                 )
             )
-        
+
         # shrinking loop
         *_, step_fwd, step_bwd, new_state = lax.while_loop(
-            cond_fn, 
+            cond_fn,
             body_fn,
-            (0, rng_key, init_step_fwd, init_step_bwd, init_state) 
+            (0, rng_key, init_step_fwd, init_step_bwd, init_state)
         )
 
         return new_state, step_fwd, step_bwd
-            
+
     def sample_single_chain(self, state, model_args, model_kwargs):
         # generate rng keys and store the updated master key in the state
         (
-            rng_key, 
-            precond_key, 
+            rng_key,
+            precond_key,
             aux_key,
-            init_key, 
+            init_key,
             height_key,
             grow_key,
             shrink_key
         ) = random.split(state.rng_key, 7)
-        state = state._replace(rng_key = rng_key)
+        state = state.replace(rng_key = rng_key)
 
         # build a (possibly randomized) preconditioner
         precond_state = self.preconditioner.maybe_alter_precond_state(
             state.base_precond_state, precond_key
         )
 
-        # refresh the direction
-        state = self.update_log_joint(
+        # refresh the direction and update kinetic energy and log-joint
+        state = self.update_log_joint_only_kinetic(
             self.refresh_aux_vars(aux_key, state, precond_state), precond_state
         )
 
@@ -234,43 +234,52 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
 
         # grow slice
         bwd_state, fwd_state = self.grow_slice(
-            grow_key, 
-            bwd_state, 
-            fwd_state, 
-            target_log_joint, 
+            grow_key,
+            bwd_state,
+            fwd_state,
+            target_log_joint,
             precond_state
         )
 
         # shrink slice
-        new_state, step_fwd, step_bwd = self.shrink_slice( 
-            shrink_key, 
-            state, 
-            bwd_state, 
-            fwd_state, 
-            target_log_joint, 
+        new_state, step_fwd, step_bwd = self.shrink_slice(
+            shrink_key,
+            state,
+            bwd_state,
+            fwd_state,
+            target_log_joint,
             precond_state
         )
 
+        print(f"old counters: {state.counters}")
+        print(f"next counters: {new_state.counters}")
+
         # collect statistics
-        new_x = jax.flatten_util.ravel_pytree(
-            getattr(new_state, self.sample_field)
-        )[0]
         estimated_slice_width = step_fwd-step_bwd # avg of this seems to shrink as d^{-1/2} for N(0,I)
-        new_stats = statistics.record_post_sample_stats(
-            new_state.stats, estimated_slice_width, 1.0, True, new_x            
+        new_counters, new_stats = statistics.record_post_sample_stats(
+            new_state.counters,
+            new_state.round_stats,
+            estimated_slice_width,
+            1.0,
+            True,
+            jax.flatten_util.ravel_pytree(
+                getattr(new_state, self.sample_field)
+            )[0]
         )
-        new_state = new_state._replace(stats = new_stats)
+        new_state = new_state.replace(
+            counters = new_counters, round_stats = new_stats
+        )
 
         # maybe adapt
-        new_state = self.adapt(new_state)
+        new_state = self.maybe_adapt_after_round(new_state)
 
         return new_state
 
-    
+
 class DeterministicScanSliceSampler(SliceSampler):
     """
     Deterministic scan Gibbs sampler implemented via slice sampling along
-    coordinates. Mathematically, this is viewed as putting a uniform 
+    coordinates. Mathematically, this is viewed as putting a uniform
     distribution on the `d` `d`-dimensional one-hot vectors. To update this
     auxiliary variable, we use a deterministic partial refreshment kernel that
     does a circular shift of the `1` element. This of course leaves the uniform
@@ -278,14 +287,14 @@ class DeterministicScanSliceSampler(SliceSampler):
     default kinetic energy method (constant 0).
 
     Geman, S. & Geman D. (1984). Stochastic Relaxation, Gibbs Distributions,
-    and the Bayesian Restoration of Images. *IEEE Transactions on Pattern 
+    and the Bayesian Restoration of Images. *IEEE Transactions on Pattern
     Analysis and Machine Intelligence*, 6(6), 721--741.
     """
     def init_extras(self, state):
         """
         Due to the use of partial refreshment of the auxiliary variable, we
         must initialize said component as a proper one-hot vector.
-        
+
         :param state: Initial state.
         :return: State with direction initialized as one-hot vector.
         """
@@ -294,10 +303,10 @@ class DeterministicScanSliceSampler(SliceSampler):
             p_flat = init_fn(state.p_flat)
         else:
             p_flat = jax.vmap(init_fn)(state.p_flat)
-        return state._replace(p_flat = p_flat)
+        return state.replace(p_flat = p_flat)
 
     def refresh_aux_vars(self, rng_key, state, precond_state):
-        return state._replace(p_flat = jnp.roll(state.p_flat, 1))
+        return state.replace(p_flat = jnp.roll(state.p_flat, 1))
 
 
 class HitAndRunSliceSampler(SliceSampler):
@@ -306,8 +315,8 @@ class HitAndRunSliceSampler(SliceSampler):
     `Normal(0,S)` distribution on the direction, where `S` is the estimated
     target covariance matrix.
 
-    Kiatsupaibul, S., Smith, R. L., & Zabinsky, Z. B. (2011). An analysis of a 
-    variation of hit-and-run for uniform sampling from general regions. ACM 
+    Kiatsupaibul, S., Smith, R. L., & Zabinsky, Z. B. (2011). An analysis of a
+    variation of hit-and-run for uniform sampling from general regions. ACM
     Transactions on Modeling and Computer Simulation (TOMACS), 21(3), 1-11.
     """
     # sample p ~ N(0,S), where S is approx the posterior covariance
@@ -316,5 +325,4 @@ class HitAndRunSliceSampler(SliceSampler):
         v_flat = random.normal(rng_key, jnp.shape(state.p_flat))
         L = precond_state.var_tril_factor
         p_flat = L @ v_flat if jnp.ndim(L) == 2 else L * v_flat
-        return state._replace(p_flat = p_flat)
-    
+        return state.replace(p_flat = p_flat)

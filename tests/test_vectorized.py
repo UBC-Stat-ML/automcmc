@@ -2,7 +2,8 @@ from tests import utils as testutils
 
 import unittest
 
-from jax import random
+import jax
+from jax import random, numpy as jnp
 
 from numpyro.infer import MCMC
 
@@ -28,6 +29,18 @@ class TestVectorized(unittest.TestCase):
         preconditioning.FixedDiagonalPreconditioner(),
         preconditioning.FixedDensePreconditioner()
     )
+
+    def test_counters_are_singletons(self):
+        n_rounds = 4
+        n_chains = 3
+        potential_fn = lambda x: jnp.zeros((), dtype=x.dtype)
+        n_warm, _ = utils.split_n_rounds(n_rounds)
+        init_keys = jax.random.split(jax.random.key(2), n_chains)
+        initial_params = jnp.ones((n_chains, 5))
+        kernel = autorwmh.AutoRWMH(potential_fn=potential_fn)
+        state = kernel.init(init_keys,n_warm, initial_params, (), {})
+        self.assertEqual(jnp.ndim(state.counters.n_samples), 0)
+        self.assertEqual(state.p_flat.shape, initial_params.shape)
 
     def test_vectorized(self):
         rng_key = random.key(9)

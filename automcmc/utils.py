@@ -5,22 +5,14 @@ import numpy as np
 import jax
 from jax import lax
 from jax import numpy as jnp
-from jax.experimental import checkify
 from jax.typing import ArrayLike
 
 ###############################################################################
 # basic utilities
 ###############################################################################
 
-@checkify.checkify
-def checkified_is_finite(x):
-  checkify.check(lax.is_finite(x), f"Found non-finite value x = {x}")
-  return True
-
-@checkify.checkify
-def checkified_is_zero(x):
-  checkify.check(x==0, f"Expected zero but x = {x}")
-  return True
+def identity(*args):
+    return args
 
 def pytree_norm(x, *args, **kwargs):
     return jnp.linalg.norm(jax.flatten_util.ravel_pytree(x)[0], *args, **kwargs)

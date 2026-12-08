@@ -15,7 +15,7 @@ class AutoRWMH(autostep.AutoStep):
 
     def refresh_aux_vars(self, rng_key, state, precond_state):
         p_flat = random.normal(rng_key, jnp.shape(state.p_flat))
-        return state._replace(p_flat = p_flat)
+        return state.replace(p_flat = p_flat)
 
     def involution(self, step_size, state, precond_state):
         x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
@@ -24,5 +24,5 @@ class AutoRWMH(autostep.AutoStep):
         else:
             prec_p_flat = precond_state.var_tril_factor * state.p_flat
         x_new = unravel_fn(x_flat + step_size * prec_p_flat)
-        return state._replace(x = x_new, p_flat = -state.p_flat)
+        return state.replace(x = x_new, p_flat = -state.p_flat)
 

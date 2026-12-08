@@ -33,7 +33,7 @@ class AutoHMC(autostep.AutoStep):
         )
         return initial_state
 
-    def kinetic_energy(self, state, precond_state):
+    def kinetic_energy_fn(self, state, precond_state):
         # compute kinetic energy
         # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
         # opposed to the "velocity" convention used by autoRWMH.
