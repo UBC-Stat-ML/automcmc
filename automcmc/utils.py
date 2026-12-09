@@ -40,6 +40,31 @@ def numerically_safe_diff(x0, x1):
         x1-x0
     )
 
+def value_and_jac(fun, jac_fn=jax.jacrev, **jac_fn_kwargs):
+    """
+    Generalize :func:`jax.value_and_grad` to Jacobians, using the duplicated
+    output trick. The motivation for this function is actually that
+    :func:`jax.value_and_grad` does not handle pytree-valued functions, while
+    Jacobian functions do but lack the `value_and` functionality.
+
+    :param fun: function to be differentiated.
+    :param jac_fn: differentiation mode, defaults to :func:`jax.jacrev`.
+    :param jac_fn_kwargs: additional kwargs to `jac_fn`.
+    :return: A function with the same arguments as ``fun`` that evaluates both
+        ``fun`` and the Jacobian of ``fun`` and returns them as a pair
+        (a two-element tuple).
+    """
+    def wrapped(*args, **kwargs):
+        val = fun(*args, **kwargs)
+        return val, val  # Return value twice; second copy acts as aux
+
+    ad_fn = jac_fn(wrapped, has_aux=True, **jac_fn_kwargs)
+
+    def call(*args, **kwargs):
+        jac, val = ad_fn(*args, **kwargs)
+        return val, jac  # Swap order to match jax.value_and_grad
+
+    return call
 
 ###############################################################################
 # Rounds-based sampling arithmetic

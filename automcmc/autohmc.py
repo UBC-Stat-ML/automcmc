@@ -5,9 +5,25 @@ from jax import flatten_util
 from jax import lax
 from jax import numpy as jnp
 from jax import random
+from jax.typing import ArrayLike
 
+import chex
+
+from automcmc import automcmc
 from automcmc import autostep
 from automcmc import tempering
+from automcmc import preconditioning
+from automcmc import utils
+
+@chex.dataclass(frozen=True)
+class AutoHMCState(automcmc.AutoMCMCState):
+    """
+    Extends :class:`automcmc.AutoMCMCState` to keep track of the gradient of
+    the tempered potential.
+    """
+
+    grad_flat: ArrayLike | None = None
+    """Flattened gradient of the tempered potential at location :attr:`x`."""
 
 class AutoHMC(autostep.AutoStep):
 
@@ -22,16 +38,28 @@ class AutoHMC(autostep.AutoStep):
         self.n_leapfrog_steps = n_leapfrog_steps
         self.forward_mode_ad = forward_mode_ad
         self.integrator = None
+        self.state_class = AutoHMCState
 
-    def init_extras(self, initial_state):
-        if jnp.shape(initial_state.rng_key) == ():
-            proto_x = initial_state.x
-        else:
-            proto_x = jax.tree.map(lambda xi: xi[0], initial_state.x)
-        self.integrator = gen_integrator(
-            self.logprior_and_loglik, proto_x, self.forward_mode_ad
-        )
-        return initial_state
+    # def init_extras(
+    #         self,
+    #         initial_state: automcmc.AutoMCMCState
+    #     ) -> AutoHMCState:
+    #     """
+    #     Upgrade the already-initialized instance of
+    #     :class:`automcmc.AutoMCMCState` into an :class:`AutoHMCState`.
+
+    #     :param automcmc.AutoMCMCState initial_state: _description_
+    #     :return AutoHMCState: _description_
+    #     """
+
+        # if jnp.shape(initial_state.rng_key) == ():
+        #     proto_x = initial_state.x
+        # else:
+        #     proto_x = jax.tree.map(lambda xi: xi[0], initial_state.x)
+        # self.integrator = gen_integrator(
+        #     self.logprior_and_loglik, proto_x, self.forward_mode_ad
+        # )
+        # return initial_state
 
     def kinetic_energy_fn(self, state, precond_state):
         # compute kinetic energy
@@ -42,6 +70,49 @@ class AutoHMC(autostep.AutoStep):
         Minv = precond_state.var
         Minv_p_flat = Minv @ p_flat if jnp.ndim(Minv) == 2 else Minv * p_flat
         return 0.5*jnp.dot(Minv_p_flat, p_flat)
+
+    def update_log_joint(
+            self,
+            state: AutoHMCState,
+            precond_state: preconditioning.PreconditionerState
+        ) -> AutoHMCState:
+        """
+        Specialized update of log density functions that also computes
+        gradients using a single function call.
+
+        :param state: Current state.
+        :param precond_state: Preconditioner state.
+        :return: Updated state.
+        """
+        # get new kinetic energy
+        kinetic_energy = self.kinetic_energy_fn(state, precond_state)
+
+        # get logprior, loglik and tempered potential, along with their
+        # corresponding gradients
+        log_prior, log_lik = self.logprior_and_loglik(state.x)
+        (
+            (log_prior, log_lik),
+            (grad_log_prior, grad_log_lik)
+        ) = utils.value_and_jac(
+            self.logprior_and_loglik,
+            jac_fn=jax.jacfwd if self.forward_mode_ad else jax.jacrev
+        )(state.x)
+        temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
+            log_prior, log_lik, state.inv_temp
+        )
+        grad_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
+            grad_log_prior, grad_log_lik, state.inv_temp
+        )
+
+        # replace state with updated values and return
+        return state.replace(
+            log_prior = log_prior,
+            log_lik = log_lik,
+            tempered_potential = temp_pot,
+            kinetic_energy = kinetic_energy,
+            log_joint = -(temp_pot + kinetic_energy),
+            grad_flat = grad_temp_pot
+        )
 
     def refresh_aux_vars(self, rng_key, state, precond_state):
         v_flat = random.normal(rng_key, jnp.shape(state.p_flat))

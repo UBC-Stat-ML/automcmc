@@ -37,21 +37,6 @@ class AutoMCMCState:
     p_flat: ArrayLike
     """Flattened momentum/velocity vector."""
 
-    log_prior: ArrayLike
-    """
-    Log-prior density of :attr:`x`. Includes possible log-abs-det-jac values
-    associated with transformations to unconstrained space.
-    """
-
-    log_lik: ArrayLike
-    """Log-likelihood of :attr:`x`."""
-
-    kinetic_energy: ArrayLike
-    """Negative log-density of :attr:`p_flat`."""
-
-    log_joint: ArrayLike
-    """Log-prior plus log-likelihood less kinetic energy."""
-
     rng_key: jax.Array
     """Random number generator key."""
 
@@ -72,6 +57,24 @@ class AutoMCMCState:
     An instance of :class:`preconditioning.PreconditionerState`. Fixed
     within a round but possibly updated at the end of it.
     """
+
+    log_prior: ArrayLike | None = None
+    """
+    Log-prior density of :attr:`x`. Includes possible log-abs-det-jac values
+    associated with transformations to unconstrained space.
+    """
+
+    log_lik: ArrayLike | None = None
+    """Log-likelihood of :attr:`x`."""
+
+    tempered_potential: ArrayLike | None = None
+    """Negative of the sum of the log-prior and the weighted log-likelihood."""
+
+    kinetic_energy: ArrayLike | None = None
+    """Negative log-density of :attr:`p_flat`."""
+
+    log_joint: ArrayLike | None = None
+    """Negative of the sum of the tempered potential and kinetic energy."""
 
     inv_temp: ArrayLike | None = None
     """
@@ -131,6 +134,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             None if init_inv_temp is None else jnp.array(init_inv_temp)
         )
         self.optimize_init_params = optimize_init_params
+        self.state_class = AutoMCMCState
 
     def init_state(
             self,
@@ -145,11 +149,12 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         :return: The initial state of the sampler.
         """
         x_flat = flatten_util.ravel_pytree(initial_params)[0]
-        proto_state = AutoMCMCState(
+        proto_state = self.state_class(
             x = initial_params,
             p_flat = jnp.zeros_like(x_flat),
             log_prior = jnp.array(0, x_flat.dtype),
             log_lik = jnp.array(0, x_flat.dtype),
+            tempered_potential = jnp.array(0, x_flat.dtype),
             kinetic_energy = jnp.array(0, x_flat.dtype),
             log_joint = jnp.array(0, x_flat.dtype),
             rng_key = rng_key,
@@ -276,13 +281,13 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         # adjust the sampling function in case of vectorization
         if is_vectorized:
             in_axes_state = in_axes_builder(initial_state)
-            print(in_axes_state)
             self._step_fn = jax.vmap(
                 self._step_fn,
                 # handle model_args and kwargs
                 in_axes=(in_axes_state, None, None),
-                # this enforces the output Counters has the required singleton
-                # structure; see https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
+                # this forces the output Counters to have the required
+                # singleton structure; see
+                # https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
                 out_axes=in_axes_state
             )
 
@@ -364,7 +369,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         """
         pass
 
-    # this is currently non-trivially implemented for constrained samplers
+    # currently this is non-trivial only for constrained samplers
     def postprocess_logprior_and_loglik(self, state, log_prior, log_lik):
         return log_prior, log_lik
 
@@ -390,7 +395,8 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             precond_state: preconditioning.PreconditionerState
         ) -> AutoMCMCState:
         """
-        Update the log-prior, log-likelihood, kinetic energy, and log-joint.
+        Update the log-prior, log-likelihood, tempered potential, kinetic
+        energy, and log-joint.
 
         :param state: Current state.
         :param precond_state: Preconditioner state.
@@ -412,6 +418,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         return state.replace(
             log_prior = new_log_prior,
             log_lik = new_log_lik,
+            tempered_potential = new_temp_pot,
             kinetic_energy = new_kinetic_energy,
             log_joint = -(new_temp_pot + new_kinetic_energy)
         )
