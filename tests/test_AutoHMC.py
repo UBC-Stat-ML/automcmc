@@ -22,6 +22,15 @@ class TestAutoHMC(unittest.TestCase):
                 forward_mode_ad=forward_mode_ad
             )
             state = kernel.init(init_key, 0, init_val, None, None)
+
+            # test initial value
+            self.assertEqual(
+                state.tempered_potential,
+                testutils.gaussian_potential(init_val)
+            )
+            self.assertTrue(jnp.all(state.grad_flat == true_grad(init_val)))
+
+            # test additional random values
             for _ in range(20):
                 rng_key, x_key = jax.random.split(rng_key)
                 x = jax.random.normal(x_key, init_val.shape)
