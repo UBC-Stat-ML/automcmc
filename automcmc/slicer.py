@@ -219,7 +219,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         )
 
         # refresh the direction and update kinetic energy and log-joint
-        state = self.update_log_joint_only_kinetic(
+        state = self.update_log_joint_only_momentum(
             self.refresh_aux_vars(aux_key, state, precond_state), precond_state
         )
 

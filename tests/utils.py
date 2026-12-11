@@ -1,11 +1,31 @@
 import math
+from collections.abc import Mapping
+from functools import partial
 
 import numpy
 
+import jax
 import jax.numpy as jnp
 
 import numpyro
 import numpyro.distributions as dist
+
+# note: fields with `None` values (like inv_temp here)
+# are dropped, so as long as both states have `None`s
+# at the same positions this returns `True`.
+def compare_mappings(s1: Mapping, s2: Mapping, **allclose_kwargs) -> bool:
+    p_allclose = partial(jnp.allclose, **allclose_kwargs)
+    s_eq = jax.tree.map(p_allclose, s1, s2)
+    if jax.tree.all(s_eq):
+        return True
+
+    for k,v in s_eq.items():
+        if (v is not None) and (not v):
+            print(f"Difference in field {k}:")
+            print(f"s1[{k}]: {s1[k]}")
+            print(f"s2[{k}]: {s2[k]}")
+
+    return False
 
 ###############################################################################
 # toy examples

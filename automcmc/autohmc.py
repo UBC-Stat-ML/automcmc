@@ -9,123 +9,20 @@ from jax.typing import ArrayLike
 
 import chex
 
-from automcmc import automcmc
 from automcmc import autostep
 from automcmc import tempering
 from automcmc import preconditioning
 from automcmc import utils
 
 @chex.dataclass(frozen=True)
-class AutoHMCState(automcmc.AutoMCMCState):
+class AutoHMCState(autostep.AutoStepState):
     """
-    Extends :class:`automcmc.AutoMCMCState` to keep track of the gradient of
+    Extends :class:`autostep.AutoStepState` to keep track of the gradient of
     the tempered potential.
     """
 
     grad_flat: ArrayLike | None = None
     """Flattened gradient of the tempered potential at location :attr:`x`."""
-
-class AutoHMC(autostep.AutoStep):
-
-    def __init__(
-            self,
-            *args,
-            n_leapfrog_steps=32,
-            forward_mode_ad=False,
-            **kwargs
-        ):
-        super().__init__(*args, **kwargs)
-        self.n_leapfrog_steps = n_leapfrog_steps
-        self.forward_mode_ad = forward_mode_ad
-        self.integrator = None
-        self.state_class = AutoHMCState
-
-    # def init_extras(
-    #         self,
-    #         initial_state: automcmc.AutoMCMCState
-    #     ) -> AutoHMCState:
-    #     """
-    #     Upgrade the already-initialized instance of
-    #     :class:`automcmc.AutoMCMCState` into an :class:`AutoHMCState`.
-
-    #     :param automcmc.AutoMCMCState initial_state: _description_
-    #     :return AutoHMCState: _description_
-    #     """
-
-        # if jnp.shape(initial_state.rng_key) == ():
-        #     proto_x = initial_state.x
-        # else:
-        #     proto_x = jax.tree.map(lambda xi: xi[0], initial_state.x)
-        # self.integrator = gen_integrator(
-        #     self.logprior_and_loglik, proto_x, self.forward_mode_ad
-        # )
-        # return initial_state
-
-    def kinetic_energy_fn(self, state, precond_state):
-        # compute kinetic energy
-        # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
-        # opposed to the "velocity" convention used by autoRWMH.
-        # This is to minimize the number of matrix operations per leapfrog step.
-        p_flat = state.p_flat
-        Minv = precond_state.var
-        Minv_p_flat = Minv @ p_flat if jnp.ndim(Minv) == 2 else Minv * p_flat
-        return 0.5*jnp.dot(Minv_p_flat, p_flat)
-
-    def update_log_joint(
-            self,
-            state: AutoHMCState,
-            precond_state: preconditioning.PreconditionerState
-        ) -> AutoHMCState:
-        """
-        Specialized update of log density functions that also computes
-        gradients using a single function call.
-
-        :param state: Current state.
-        :param precond_state: Preconditioner state.
-        :return: Updated state.
-        """
-        # get new kinetic energy
-        kinetic_energy = self.kinetic_energy_fn(state, precond_state)
-
-        # get logprior, loglik and tempered potential, along with their
-        # corresponding gradients
-        log_prior, log_lik = self.logprior_and_loglik(state.x)
-        (
-            (log_prior, log_lik),
-            (grad_log_prior, grad_log_lik)
-        ) = utils.value_and_jac(
-            self.logprior_and_loglik,
-            jac_fn=jax.jacfwd if self.forward_mode_ad else jax.jacrev
-        )(state.x)
-        temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            log_prior, log_lik, state.inv_temp
-        )
-        grad_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            grad_log_prior, grad_log_lik, state.inv_temp
-        )
-
-        # replace state with updated values and return
-        return state.replace(
-            log_prior = log_prior,
-            log_lik = log_lik,
-            tempered_potential = temp_pot,
-            kinetic_energy = kinetic_energy,
-            log_joint = -(temp_pot + kinetic_energy),
-            grad_flat = grad_temp_pot
-        )
-
-    def refresh_aux_vars(self, rng_key, state, precond_state):
-        v_flat = random.normal(rng_key, jnp.shape(state.p_flat))
-        U = precond_state.inv_var_triu_factor
-        p_flat = U @ v_flat if jnp.ndim(U) == 2 else U * v_flat
-        return state._replace(p_flat = p_flat)
-
-    def involution(self, step_size, state, precond_state):
-        state = self.integrator(
-            step_size, state, precond_state, self.n_leapfrog_steps
-        )
-        return state._replace(p_flat = -state.p_flat)
-
 
 ##############################################################################
 # leapfrog (velocity Verlet) integrator
@@ -161,86 +58,159 @@ class AutoHMC(autostep.AutoStep):
 # Hence, we need S (no-op as this is directly estimated) and U.
 ##############################################################################
 
-def velocity_step(p_flat, step_size, grad_flat):
-    return p_flat - step_size * grad_flat
+def velocity_step(
+        state: AutoHMCState,
+        int_time: ArrayLike
+    ) -> AutoHMCState:
+    """
+    Perform the velocity/momentum update of the leapfrog integrator.
 
-def position_step(x_flat, step_size, precond_state, p_flat):
-    if jnp.ndim(precond_state.var) == 2:
-        prec_p_flat = precond_state.var @ p_flat
-    else:
-        prec_p_flat = precond_state.var * p_flat
-    return x_flat + step_size * prec_p_flat
-
-# leapfrog integrator using Neal (2011, Fig. 2) trick to use only (n_steps+1)
-# gradient evaluations
-def gen_integrator(logprior_and_loglik, proto_x, forward_mode_ad):
-    unravel_fn = flatten_util.ravel_pytree(proto_x)[1]
-    tempered_potential = partial(
-        tempering.tempered_potential, logprior_and_loglik
+    :param state: current state.
+    :param int_time: integration time.
+    :return: updated state.
+    """
+    return state.replace(
+        p_flat = state.p_flat - int_time * state.grad_flat
     )
 
-    def grad_flat_x_flat(x_flat, inv_temp):
-        """
-        Flattened gradient of the potential evaluated at a flattened
-        unconstrained state.
-        """
-        # unflatten state and take gradient
-        # note: by default, `grad` and `jacfwd` take diff w.r.t. the first arg only
-        x = unravel_fn(x_flat)
-        if forward_mode_ad:
-            grad_x = jax.jacfwd(tempered_potential)(x, inv_temp)
-        else:
-            grad_x = jax.grad(tempered_potential)(x, inv_temp)
+def position_step(
+        state: AutoHMCState,
+        int_time: ArrayLike,
+        precond_state: preconditioning.PreconditionerState
+    ) -> AutoHMCState:
+    """
+    Perform the position update of the leapfrog integrator.
 
-        # flatten grad and return
-        return flatten_util.ravel_pytree(grad_x)[0]
+    .. warning:: Log density and gradient fields are stale after this!
 
-    # full position and velocity updates
-    def integrator_scan_body_fn(carry, _):
-        x_flat, p_flat, step_size, precond_state, inv_temp = carry
-        x_flat    = position_step(x_flat, step_size, precond_state, p_flat)
-        grad_flat = grad_flat_x_flat(x_flat, inv_temp)
-        p_flat    = velocity_step(p_flat, step_size, grad_flat)
-        return (x_flat, p_flat, step_size, precond_state, inv_temp), None
+    :param state: current state.
+    :param int_time: integration time.
+    :param precond_state: instance of
+        :class:`preconditioning.PreconditionerState`.
+    :return: updated state with stale log density and gradient
+        information.
+    """
+    x_flat, unravel_fn = jax.flatten_util.ravel_pytree(state.x)
 
-    def integrator(step_size, state, precond_state, n_steps):
-        # jax.debug.print("start: step_size={s}, precond_state={d}", ordered=True, s=step_size, d=precond_state)
-        # explicitly unpack state: avoid using tuple unpacking as it breaks
-        # when the definition of `state` changes
-        x = state.x
+    if jnp.ndim(precond_state.var) == 2:
+        prec_p_flat = precond_state.var @ state.p_flat
+    else:
+        prec_p_flat = precond_state.var * state.p_flat
+
+    return state.replace(
+        x = unravel_fn(x_flat + int_time * prec_p_flat)
+    )
+
+
+class AutoHMC(autostep.AutoStep):
+
+    def __init__(
+            self,
+            *args,
+            n_leapfrog_steps=32,
+            forward_mode_ad=False,
+            **kwargs
+        ):
+        super().__init__(*args, **kwargs)
+        self.n_leapfrog_steps = n_leapfrog_steps
+        self.forward_mode_ad = forward_mode_ad
+        self.state_class = AutoHMCState
+
+
+    def kinetic_energy_fn(self, state, precond_state):
+        # compute kinetic energy
+        # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
+        # opposed to the "velocity" convention used by autoRWMH.
+        # This is to minimize the number of matrix operations per leapfrog step.
         p_flat = state.p_flat
-        inv_temp = state.inv_temp
+        Minv = precond_state.var
+        Minv_p_flat = Minv @ p_flat if jnp.ndim(Minv) == 2 else Minv * p_flat
+        return 0.5*jnp.dot(Minv_p_flat, p_flat)
 
-        # first velocity half-step
-        x_flat    = flatten_util.ravel_pytree(x)[0]
-        grad_flat = grad_flat_x_flat(x_flat, inv_temp)
-        # jax.debug.print("pre 1st momentum half-step: x={x}, x_flat={xf}, grad={g}, p_flat={v}", ordered=True, x=x, xf=x_flat, g=grad_flat, v=p_flat)
-        p_flat    = velocity_step(p_flat, 0.5*step_size, grad_flat)
-        # jax.debug.print("post: p_flat={v}", ordered=True, v=p_flat)
 
-        # loop full position and velocity leapfrog steps
-        # note: slight modification from Neal's to avoid the "if" inside the loop
-        # In particular, MALA (n_steps=1) doesn't enter the loop
-        x_flat, p_flat, *_ = lax.scan(
+    def update_log_joint_skip_momentum(
+            self,
+            state: AutoHMCState,
+        ) -> AutoHMCState:
+        """
+        Specialized update of log density functions that also computes
+        gradients using a single function call.
+
+        :param state: Current state.
+        :param precond_state: Preconditioner state.
+        :return: Updated state.
+        """
+        # get logprior, loglik and tempered potential, along with their
+        # corresponding gradients
+        log_prior, log_lik = self.logprior_and_loglik(state.x)
+        (
+            (log_prior, log_lik),
+            (grad_log_prior, grad_log_lik)
+        ) = utils.value_and_jac(
+            self.logprior_and_loglik,
+            jac_fn=jax.jacfwd if self.forward_mode_ad else jax.jacrev
+        )(state.x)
+        temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
+            log_prior, log_lik, state.inv_temp
+        )
+        grad_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
+            grad_log_prior, grad_log_lik, state.inv_temp
+        )
+
+        # replace state with updated values and return
+        return state.replace(
+            log_prior = log_prior,
+            log_lik = log_lik,
+            tempered_potential = temp_pot,
+            grad_flat = grad_temp_pot
+        )
+
+
+    def refresh_aux_vars(self, rng_key, state, precond_state):
+        v_flat = random.normal(rng_key, jnp.shape(state.p_flat))
+        U = precond_state.inv_var_triu_factor
+        p_flat = U @ v_flat if jnp.ndim(U) == 2 else U * v_flat
+        return state.replace(p_flat = p_flat)
+
+
+    def involution(self, step_size, state, precond_state):
+        # inner loop function for full position and velocity updates
+        def integrator_scan_body_fn(state, _):
+            # update position and then gradient
+            state = self.update_log_joint_skip_momentum(
+                position_step(state, step_size, precond_state)
+            )
+
+            # update velocity using the new gradient and return
+            return velocity_step(state, step_size), None
+
+
+        # first velocity half-step using the cached gradient at the current
+        # position
+        state = velocity_step(state, 0.5*step_size)
+
+        # Loop full position and velocity leapfrog steps
+        # Note: Slight modification from Neal's to avoid the "if" inside the
+        # loop. In particular, MALA (n_leapfrog_steps=1) doesn't enter the loop
+        state = jax.lax.scan(
             integrator_scan_body_fn,
-            (x_flat, p_flat, step_size, precond_state, inv_temp),
+            state,
             None,
-            n_steps-1
+            self.n_leapfrog_steps-1
         )[0]
-        # jax.debug.print("post loop: x_flat={xf}, p_flat={v}", ordered=True, xf=x_flat, v=p_flat)
 
-        # final full position step plus half velocity step
-        x_flat    = position_step(x_flat, step_size, precond_state, p_flat)
-        grad_flat = grad_flat_x_flat(x_flat, inv_temp)
-        p_flat    = velocity_step(p_flat, 0.5*step_size, grad_flat)
+        # final full position step with gradient update
+        state = self.update_log_joint_skip_momentum(
+            position_step(state, step_size, precond_state)
+        )
 
-        # unravel, update state, and return it
-        x_new = unravel_fn(x_flat)
-        # jax.debug.print("final: x_new={x}, x_flat={xf}, grad={g}, p_flat={v}", ordered=True, x=x_new, xf=x_flat, g=grad_flat, v=p_flat)
+        # final half velocity step
+        state = velocity_step(state, 0.5*step_size)
 
-        return state._replace(x = x_new, p_flat = p_flat)
-
-    return integrator
+        # momentum flip, kinetic energy update, and return
+        return self.update_log_joint_only_momentum(
+            state.replace(p_flat = -state.p_flat), precond_state
+        )
 
 
 ## autoMALA alias

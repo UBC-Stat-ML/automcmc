@@ -60,7 +60,7 @@ class FixedStepSizeSelector(StepSizeSelector):
         return base_step_size
 
     def gen_executor(self, kernel):
-        def auto_step_size_fn(state, selector_params, precond_state):
+        def auto_step_size_fn(state):
             return state, 0
 
         return auto_step_size_fn
@@ -152,10 +152,8 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
 
         def loop_body(carry):
             (
-                # the following three dont change inside the loop
+                # this doesnt change inside the loop
                 state,
-                selector_params,
-                precond_state,
                 # these do change
                 exponent,
                 direction,
@@ -168,17 +166,14 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             exponent += direction
             step_size = kernel.step_size(state.base_step_size, exponent)
 
-            # involution + update log joint density
-            next_state = kernel.update_log_joint(
-                kernel.involution(step_size, state, precond_state),
-                precond_state
-            )
+            # involution (implies update log joint)
+            next_state = kernel.involution(step_size, state)
 
             # roundtrip involution (no need to update log joint)
             # this is a no-op if sampler uses an involution that is guaranteed
             # to succeed
             roundtrip_state = kernel.maybe_get_roundtrip_state(
-                step_size, next_state, precond_state
+                step_size, next_state
             )
 
             # check reversibility of the underlying involution
@@ -202,6 +197,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
 
             # compute new direction of movement for the exponent
             # set actual direction only in first pass
+            selector_params = state.selector_params
             new_direction = self.direction(selector_params, next_log_joint_diff)
             direction = jnp.where(exponent==0, new_direction, direction)
 
@@ -239,8 +235,6 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             # return updated carry
             return (
                 state,
-                selector_params,
-                precond_state,
                 exponent,
                 direction,
                 keep_going
@@ -250,18 +244,18 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         # recompute it in a way that doesn't involve too much memory? We would
         # need to handle the fact that growing requires backtracking, but not
         # shrinking.
-        # TODO: right now, `state` is never updated because we don't have stats
+        # Note: right now, `state` is never updated because we don't have stats
         # that change during the loop. If we reactivate the counter for target
         # evaluations, this needs to change
-        def auto_step_size_fn(state, selector_params, precond_state):
+        def auto_step_size_fn(state):
             # run the loop, with first iteration corresponding to exponent=0
             # (i.e., base step size), where the direction of improvement is
             # decided (+1,-1).
-            exponent = jax.lax.while_loop(
+            new_state, exponent, direction, keep_going = jax.lax.while_loop(
                 lambda carry: carry[-1], # itemgetter(-1) does not work (`TypeError: cannot create weak reference to 'operator.itemgetter' object`),
                 loop_body,
-                (state, selector_params, precond_state, 0, 0, True)
-            )[3]
+                (state, 0, 0, True)
+            )
 
             # deduct 1 step to avoid cliffs when increasing exponent, but only
             # if we didn't go over the max number of iterations (so that no
@@ -362,18 +356,16 @@ class MaxEJDSelector(StepSizeSelector):
     # TODO: try to simplify this code
     def gen_executor(self, kernel):
 
-        def expected_jump_dist(eps, state, precond_state):
-            # take the step
-            next_state = kernel.update_log_joint(
-                kernel.involution(eps, state, precond_state),
-                precond_state
-            )
+        def expected_jump_dist(eps, state):
+            # take the step (no need to update log joint since involutions must
+            # do that)
+            next_state = kernel.involution(eps, state)
 
             # compute the Mahalanobis distance using the given preconditioner
             x_flat = jax.flatten_util.ravel_pytree(state.x)[0]
             next_x_flat = jax.flatten_util.ravel_pytree(next_state.x)[0]
             dx = next_x_flat - x_flat
-            U = precond_state.inv_var_triu_factor
+            U = state.precond_state.inv_var_triu_factor
             dx_std = U.T @ dx if jnp.ndim(U) == 2 else U * dx
             dist = jnp.linalg.norm(dx_std)
 
@@ -389,30 +381,30 @@ class MaxEJDSelector(StepSizeSelector):
                 return jnp.logical_and(jnp.sign(e) == direction, new_ejd>old_ejd)
 
             def body_fn(carry):
-                e, _, new_ejd, state, precond_state = carry
+                e, _, new_ejd, state = carry
                 e = e + direction
                 old_ejd = new_ejd
                 eps = kernel.step_size(state.base_step_size, e)
-                state, new_ejd = expected_jump_dist(eps, state, precond_state)
+                state, new_ejd = expected_jump_dist(eps, state)
                 if DEBUG_EXECUTOR:
                     jax.debug.print(
                         "e={}, old_ejd={}, new_ejd={}", e, old_ejd, new_ejd, ordered=True
                     )
-                return (e, old_ejd, new_ejd, state, precond_state)
+                return (e, old_ejd, new_ejd, state)
 
             return cond_fn, body_fn
 
         inc_cond_fn, inc_body_fn = gen_optim_ejd_funcs(kernel, 1)
         dec_cond_fn, dec_body_fn = gen_optim_ejd_funcs(kernel, -1)
 
-        def auto_step_size_fn(state, _, precond_state):
+        def auto_step_size_fn(state, _):
             # check EJD for staying put, doubling, and halving
             base_eps = kernel.step_size(state.base_step_size, 0)
-            state, base_eps_ejd = expected_jump_dist(base_eps, state, precond_state)
+            state, base_eps_ejd = expected_jump_dist(base_eps, state)
             inc_eps = kernel.step_size(state.base_step_size, 1)
-            state, inc_eps_ejd = expected_jump_dist(inc_eps, state, precond_state)
+            state, inc_eps_ejd = expected_jump_dist(inc_eps, state)
             dec_eps = kernel.step_size(state.base_step_size, -1)
-            state, dec_eps_ejd = expected_jump_dist(dec_eps, state, precond_state)
+            state, dec_eps_ejd = expected_jump_dist(dec_eps, state)
 
             # check which direction gives the best improvement
             # Note: KEY IMPLEMENTATION DETAIL
@@ -433,19 +425,19 @@ class MaxEJDSelector(StepSizeSelector):
 
             # maybe greedily increase if doubling gave the highest EJD
             # at the end, undo last doubling that caused a marginal decrease in EJD
-            exponent, _, new_ejd, state, precond_state = jax.lax.while_loop(
+            exponent, _, new_ejd, state = jax.lax.while_loop(
                 inc_cond_fn,
                 inc_body_fn,
-                (exponent, -1, new_ejd, state, precond_state)
+                (exponent, -1, new_ejd, state)
             )
             exponent = jnp.where(exponent>0,exponent-1,exponent) # old_ejd < 0 so we always enter the loop if exponent>0
 
             # maybe greedily decrease if halving gave the highest EJD
             # at the end, undo last halving that caused a marginal decrease in EJD
-            exponent, _, new_ejd, state, precond_state = jax.lax.while_loop(
+            exponent, _, new_ejd, state = jax.lax.while_loop(
                 dec_cond_fn,
                 dec_body_fn,
-                (exponent, -1, new_ejd, state, precond_state) # old_ejd < 0 so we always enter the loop if exponent<0
+                (exponent, -1, new_ejd, state) # old_ejd < 0 so we always enter the loop if exponent<0
             )
             exponent = jnp.where(exponent<0,exponent+1,exponent)
 

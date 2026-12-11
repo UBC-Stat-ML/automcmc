@@ -53,6 +53,9 @@ class TestKernels(unittest.TestCase):
     def test_involution(self):
         init_val = jnp.array([1., 2.])
         tol = 1e-3
+        p_compare_mappings = partial(
+            testutils.compare_mappings, atol=tol, rtol=tol
+        )
         n_warmup = utils.split_n_rounds(10)[0]
         rng_key = random.key(321)
         for kernel_class in self.TESTED_KERNELS: # only test PCN here
@@ -70,27 +73,35 @@ class TestKernels(unittest.TestCase):
                             selector=sel(),
                             preconditioner = prec
                         )
-                        mcmc = MCMC(kernel, num_warmup=n_warmup, num_samples=1, progress_bar=False)
+
+                        # run warmup to adapt any adaptable values
+                        mcmc = MCMC(
+                            kernel,
+                            num_warmup=n_warmup,
+                            num_samples=1,
+                            progress_bar=False
+                        )
                         mcmc.run(run_key, init_params=init_val)
+
+                        # apply involution
+                        # TODO: NEVER USE BASE PRECOND STATE DIRECTLY
                         s = mcmc.last_state
                         precond_state = s.base_precond_state
                         step_size = s.base_step_size/2 # avoid dealing with HMC flying off to infty
                         s_one = kernel.involution(step_size, s, precond_state)
-                        s_two = kernel.involution(step_size, s_one, precond_state)
+
+                        # check buffers are all updated
                         self.assertTrue(
-                            jnp.allclose(s_two.x, s.x, atol=tol, rtol=tol),
-                            msg=f"s.x={s.x} but s_two.x={s_two.x}"
-                        )
-                        self.assertTrue(
-                            jnp.allclose(s_two.p_flat, s.p_flat, atol=tol, rtol=tol),
-                            msg=f"s.p_flat={s.p_flat} but s_two.p_flat={s_two.p_flat}"
-                        )
-                        if s.idiosyncratic is not None:
-                            self.assertTrue(
-                                jnp.allclose(s_two.idiosyncratic, s.idiosyncratic, atol=tol, rtol=tol),
-                                msg=f"s.idiosyncratic={s.idiosyncratic} but "\
-                                    f"s_two.idiosyncratic={s_two.idiosyncratic}"
+                            p_compare_mappings(
+                                s_one,
+                                kernel.update_log_joint(s_one, precond_state)
                             )
+                        )
+
+                        # apply involution again and check against initial state
+                        s_two = kernel.involution(step_size, s_one, precond_state)
+                        self.assertTrue(p_compare_mappings(s, s_two))
+
 
     # invariance test on multivariate normals
     # runs independent chains using vectorized MCMC initialized from the target

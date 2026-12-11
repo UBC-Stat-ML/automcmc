@@ -54,8 +54,14 @@ class AutoMCMCState:
 
     base_precond_state: preconditioning.PreconditionerState
     """
-    An instance of :class:`preconditioning.PreconditionerState`. Fixed
+    An instance of :class:`preconditioning.PreconditionerState` that is fixed
     within a round but possibly updated at the end of it.
+    """
+
+    precond_state: preconditioning.PreconditionerState | None = None
+    """
+    An instance of :class:`preconditioning.PreconditionerState` that is may be
+    mutated at each sample step.
     """
 
     log_prior: ArrayLike | None = None
@@ -136,6 +142,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         self.optimize_init_params = optimize_init_params
         self.state_class = AutoMCMCState
 
+
     def init_state(
             self,
             initial_params: Any,
@@ -149,14 +156,9 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         :return: The initial state of the sampler.
         """
         x_flat = flatten_util.ravel_pytree(initial_params)[0]
-        proto_state = self.state_class(
+        state = self.state_class(
             x = initial_params,
             p_flat = jnp.zeros_like(x_flat),
-            log_prior = jnp.array(0, x_flat.dtype),
-            log_lik = jnp.array(0, x_flat.dtype),
-            tempered_potential = jnp.array(0, x_flat.dtype),
-            kinetic_energy = jnp.array(0, x_flat.dtype),
-            log_joint = jnp.array(0, x_flat.dtype),
             rng_key = rng_key,
             counters = statistics.Counters(),
             round_stats = statistics.make_round_stats(
@@ -171,9 +173,10 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
                 else jnp.array(self.init_inv_temp)
             ),
         )
-        return self.update_log_joint(
-            proto_state, proto_state.base_precond_state
-        )
+
+        # refresh auxiliary variables and compute all the log density stuff
+        return self.update_log_joint(self.refresh_aux_vars(state))
+
 
     def init_extras(self, state: AutoMCMCState) -> AutoMCMCState:
         """
@@ -182,6 +185,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         the possibility of running in vectorized mode.
         """
         return state
+
 
     # Note: this is called by the enclosing numpyro.infer.MCMC object, from the
     # `_single_chain_mcmc` method. When running vectorized, the only thing that
@@ -293,13 +297,16 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
 
         return initial_state
 
+
     @property
     def sample_field(self):
         return "x"
 
+
     @property
     def model(self):
         return self._model
+
 
     @abstractmethod
     def sample_single_chain(self, state, model_args, model_kwargs):
@@ -309,6 +316,11 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         vectorized sampling if `MCMC(kernel, ..., chain_method="vectorized",...)`
         is used.
 
+        .. important:: Implementations may assume that the `state` argument has
+            all fresh buffers. Likewise, implementations must enforce that all
+            buffers are fresh after a call to this function (even if adaptation
+            was carried out in that round!).
+
         :param state: Initial `state`.
         :param model_args: Arguments provided to the model.
         :param model_kwargs: Keyword arguments provided to the model.
@@ -316,27 +328,27 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         """
         pass
 
+
     def sample(self, state, model_args, model_kwargs):
         return self._step_fn(state, model_args, model_kwargs)
 
+
     def get_diagnostics_str(self, state):
         return "avg_ss={:.1e}, rr={:.2f}, ap={:.2f}, lj={: .1e}".format(
-            state.stats.adapt_stats.mean_step_size,
-            state.stats.adapt_stats.rev_rate,
-            state.stats.adapt_stats.mean_acc_prob,
+            state.round_stats.mean_step_size,
+            state.round_stats.rev_rate,
+            state.round_stats.mean_acc_prob,
             state.log_joint
         )
+
 
     def postprocess_fn(self, model_args, model_kwargs):
         if self._postprocess_fn is None:
             return numpyro.util.identity
         return self._postprocess_fn(*model_args, **model_kwargs)
 
-    def kinetic_energy_fn(
-        self,
-        state: AutoMCMCState,
-        precond_state: preconditioning.PreconditionerState
-        ) -> jax.Array:
+
+    def kinetic_energy_fn(self, state: AutoMCMCState) -> jax.Array:
         """
         Computes the potential energy for any auxiliary variables. The default
         implementation assumes that the `sample` method only modifies the sign
@@ -346,65 +358,66 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         simply ignore it.
 
         :param state: Current state.
-        :param precond_state: Preconditioner state.
         :return: Kinetic energy.
         """
-        return jnp.zeros_like(state.p_flat[0])
+        return jnp.zeros((), state.p_flat.dtype)
 
-    @abstractmethod
-    def refresh_aux_vars(
-        self,
-        rng_key: jax.Array,
-        state: AutoMCMCState,
-        precond_state: preconditioning.PreconditionerState
-        ):
+
+    def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
         """
         Gibbs update for any auxiliary variables of the sampler that admit
-        i.i.d. sampling.
+        i.i.d. sampling. By default, this only updates the possibly randomized
+        preconditioner state.
 
-        :param rng_key: Random number generator key.
         :param state: Current state.
-        :param precond_state: Preconditioner state.
         :return: State with updated auxiliary variables.
         """
-        pass
+        rng_key, precond_key = jax.random.split(state.rng_key)
+        precond_state = self.preconditioner.maybe_alter_precond_state(
+            state.base_precond_state, precond_key
+        )
+        return state.replace(rng_key = rng_key, precond_state=precond_state)
+
 
     # currently this is non-trivial only for constrained samplers
     def postprocess_logprior_and_loglik(self, state, log_prior, log_lik):
         return log_prior, log_lik
 
-    def update_log_joint_only_kinetic(
+
+    def update_log_joint_only_momentum(
             self,
             state: AutoMCMCState,
-            precond_state: preconditioning.PreconditionerState
         ) -> AutoMCMCState:
         """
-        Update log-joint assuming only the kinetic energy changed.
+        Update log densities assuming only the momentum part of the state
+        changed.
 
         :param state: Current state.
-        :param precond_state: Preconditioner state.
         :return: Updated state.
         """
+        kinetic_energy = self.kinetic_energy_fn(state)
         return state.replace(
-            kinetic_energy = self.kinetic_energy_fn(state, precond_state)
+            kinetic_energy = kinetic_energy,
+            log_joint = -(state.tempered_potential + kinetic_energy)
         )
 
-    def update_log_joint(
+
+    def update_log_joint_skip_momentum(
             self,
             state: AutoMCMCState,
-            precond_state: preconditioning.PreconditionerState
         ) -> AutoMCMCState:
         """
-        Update the log-prior, log-likelihood, tempered potential, kinetic
-        energy, and log-joint.
+        Update log densities assuming all but the momentum part of the state
+        changed.
+
+        .. warning:: Since `kinetic_energy` may be uninitialized (`None`), the
+            `log_joint` is not updated here and so becomes stale. Therefore,
+            remember to call :meth:`update_log_joint_only_momentum` afterwards
+            if you require access to this field!
 
         :param state: Current state.
-        :param precond_state: Preconditioner state.
         :return: Updated state.
         """
-        # get new kinetic energy
-        new_kinetic_energy = self.kinetic_energy_fn(state, precond_state)
-
         # get logprior, loglik and tempered potential
         new_log_prior, new_log_lik = self.logprior_and_loglik(state.x)
         new_log_prior, new_log_lik = self.postprocess_logprior_and_loglik(
@@ -419,9 +432,24 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             log_prior = new_log_prior,
             log_lik = new_log_lik,
             tempered_potential = new_temp_pot,
-            kinetic_energy = new_kinetic_energy,
-            log_joint = -(new_temp_pot + new_kinetic_energy)
         )
+
+
+    def update_log_joint(
+            self,
+            state: AutoMCMCState,
+        ) -> AutoMCMCState:
+        """
+        Update the log-prior, log-likelihood, tempered potential, kinetic
+        energy, and log-joint.
+
+        :param state: Current state.
+        :return: Updated state.
+        """
+        return self.update_log_joint_only_momentum(
+            self.update_log_joint_skip_momentum(state)
+        )
+
 
     def is_time_to_adapt(self, counters: statistics.Counters) -> jax.Array:
         """
@@ -435,6 +463,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             round <= self.adapt_rounds,      # are we still adapting?
             counters.round_step == last_step # are we at the end of a round?
         )
+
 
     def maybe_adapt_after_round(
             self,

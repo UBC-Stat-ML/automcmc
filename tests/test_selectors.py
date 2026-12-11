@@ -6,7 +6,7 @@ from jax import numpy as jnp
 
 from numpyro.infer import MCMC
 
-from automcmc import autohmc
+from automcmc import autorwmh
 from automcmc import selectors
 from automcmc import utils
 
@@ -52,7 +52,7 @@ class TestSelectors(unittest.TestCase):
         self.assertFalse(det_sym_sel.should_shrink(params, log_diff))
 
     def test_max_n_iter_respected(self):
-        kernel_class = autohmc.AutoMALA
+        kernel_class = autorwmh.AutoRWMH
         rng_key = random.key(90)
         for max_n_iter in range(1,4):
             rng_key, run_key = random.split(rng_key)
@@ -67,13 +67,10 @@ class TestSelectors(unittest.TestCase):
             mcmc.run(run_key, 100, n_heads=50)
             kernel = mcmc.sampler
             state = mcmc.last_state
-            precond_state = state.base_precond_state
 
             # check n iters are bounded
-            state = kernel.update_log_joint(state, precond_state) # should be ok but just in case
-            exponent = kernel.auto_step_size(
-                state, (-2.0, -1.0), precond_state # any log bounds should work
-            )[-1]
+            state = kernel.update_log_joint(state) # should be ok but just in case
+            exponent = kernel.auto_step_size(state)[-1]
             self.assertLessEqual(jnp.abs(exponent), max_n_iter)
 
     # fixed selector preserves the initial base step size
@@ -81,7 +78,7 @@ class TestSelectors(unittest.TestCase):
         init_val = jnp.array([1., 2.])
         step_key, run_key = random.split(random.key(54))
         init_base_step_size = random.exponential(step_key)
-        kernel = autohmc.AutoMALA(
+        kernel = autorwmh.AutoRWMH(
             potential_fn=testutils.gaussian_potential,
             init_base_step_size = init_base_step_size,
             selector=selectors.FixedStepSizeSelector()
