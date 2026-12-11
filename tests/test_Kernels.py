@@ -84,22 +84,20 @@ class TestKernels(unittest.TestCase):
                         mcmc.run(run_key, init_params=init_val)
 
                         # apply involution
-                        # TODO: NEVER USE BASE PRECOND STATE DIRECTLY
                         s = mcmc.last_state
-                        precond_state = s.base_precond_state
                         step_size = s.base_step_size/2 # avoid dealing with HMC flying off to infty
-                        s_one = kernel.involution(step_size, s, precond_state)
+                        s_one = kernel.involution(step_size, s)
 
                         # check buffers are all updated
                         self.assertTrue(
                             p_compare_mappings(
                                 s_one,
-                                kernel.update_log_joint(s_one, precond_state)
+                                kernel.update_log_joint(s_one)
                             )
                         )
 
                         # apply involution again and check against initial state
-                        s_two = kernel.involution(step_size, s_one, precond_state)
+                        s_two = kernel.involution(step_size, s_one)
                         self.assertTrue(p_compare_mappings(s, s_two))
 
 
@@ -188,7 +186,7 @@ class TestKernels(unittest.TestCase):
 
                                 # reset the kernel state to the init val sampled from the target
                                 kernel_state = mcmc.last_state
-                                kernel_state = kernel_state._replace(x=init_val)
+                                kernel_state = kernel_state.replace(x=init_val)
 
                                 # refresh the states using mcmc, extract only first dim
                                 mcmc_samples = loop_sample(kernel, n_refresh, kernel_state).x[:,0]

@@ -65,40 +65,39 @@ def velocity_step(
     """
     Perform the velocity/momentum update of the leapfrog integrator.
 
+    .. warning:: Log density buffers are stale after this!
+
     :param state: current state.
     :param int_time: integration time.
-    :return: updated state.
+    :return: updated state (with stale log density buffers).
     """
     return state.replace(
         p_flat = state.p_flat - int_time * state.grad_flat
     )
 
+
+def precondition_momentum(state: AutoHMCState) -> jax.Array:
+    M_inv = state.precond_state.var
+    p_flat = state.p_flat
+    return M_inv @ p_flat if jnp.ndim(M_inv) == 2 else M_inv * p_flat
+
+
 def position_step(
         state: AutoHMCState,
         int_time: ArrayLike,
-        precond_state: preconditioning.PreconditionerState
     ) -> AutoHMCState:
     """
     Perform the position update of the leapfrog integrator.
 
-    .. warning:: Log density and gradient fields are stale after this!
+    .. warning:: Log density and gradient buffers are stale after this!
 
     :param state: current state.
     :param int_time: integration time.
-    :param precond_state: instance of
-        :class:`preconditioning.PreconditionerState`.
-    :return: updated state with stale log density and gradient
-        information.
+    :return: updated state (with stale log density and gradient buffers).
     """
     x_flat, unravel_fn = jax.flatten_util.ravel_pytree(state.x)
-
-    if jnp.ndim(precond_state.var) == 2:
-        prec_p_flat = precond_state.var @ state.p_flat
-    else:
-        prec_p_flat = precond_state.var * state.p_flat
-
     return state.replace(
-        x = unravel_fn(x_flat + int_time * prec_p_flat)
+        x = unravel_fn(x_flat + int_time * precondition_momentum(state))
     )
 
 
@@ -117,15 +116,13 @@ class AutoHMC(autostep.AutoStep):
         self.state_class = AutoHMCState
 
 
-    def kinetic_energy_fn(self, state, precond_state):
+    def kinetic_energy_fn(self, state):
         # compute kinetic energy
         # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
         # opposed to the "velocity" convention used by autoRWMH.
         # This is to minimize the number of matrix operations per leapfrog step.
-        p_flat = state.p_flat
-        Minv = precond_state.var
-        Minv_p_flat = Minv @ p_flat if jnp.ndim(Minv) == 2 else Minv * p_flat
-        return 0.5*jnp.dot(Minv_p_flat, p_flat)
+        prec_p_flat = precondition_momentum(state)
+        return 0.5*jnp.dot(prec_p_flat, state.p_flat)
 
 
     def update_log_joint_skip_momentum(
@@ -137,7 +134,6 @@ class AutoHMC(autostep.AutoStep):
         gradients using a single function call.
 
         :param state: Current state.
-        :param precond_state: Preconditioner state.
         :return: Updated state.
         """
         # get logprior, loglik and tempered potential, along with their
@@ -166,19 +162,29 @@ class AutoHMC(autostep.AutoStep):
         )
 
 
-    def refresh_aux_vars(self, rng_key, state, precond_state):
-        v_flat = random.normal(rng_key, jnp.shape(state.p_flat))
-        U = precond_state.inv_var_triu_factor
+    def refresh_aux_vars(self, state: AutoHMCState) -> AutoHMCState:
+        # use parent method to possibly randomize the preconditioner and draw
+        # selector parameters
+        state = super().refresh_aux_vars(state)
+
+        # sample momentum
+        rng_key, p_key = jax.random.split(state.rng_key)
+        v_flat = random.normal(p_key, jnp.shape(state.p_flat))
+        U = state.precond_state.inv_var_triu_factor
         p_flat = U @ v_flat if jnp.ndim(U) == 2 else U * v_flat
-        return state.replace(p_flat = p_flat)
+        return state.replace(rng_key = rng_key, p_flat = p_flat)
 
 
-    def involution(self, step_size, state, precond_state):
+    def involution(
+            self,
+            step_size: ArrayLike,
+            state: AutoHMCState
+        ) -> AutoHMCState:
         # inner loop function for full position and velocity updates
         def integrator_scan_body_fn(state, _):
             # update position and then gradient
             state = self.update_log_joint_skip_momentum(
-                position_step(state, step_size, precond_state)
+                position_step(state, step_size)
             )
 
             # update velocity using the new gradient and return
@@ -201,7 +207,7 @@ class AutoHMC(autostep.AutoStep):
 
         # final full position step with gradient update
         state = self.update_log_joint_skip_momentum(
-            position_step(state, step_size, precond_state)
+            position_step(state, step_size)
         )
 
         # final half velocity step
@@ -209,7 +215,7 @@ class AutoHMC(autostep.AutoStep):
 
         # momentum flip, kinetic energy update, and return
         return self.update_log_joint_only_momentum(
-            state.replace(p_flat = -state.p_flat), precond_state
+            state.replace(p_flat = -state.p_flat)
         )
 
 

@@ -32,18 +32,10 @@ class TestAutoHMC(unittest.TestCase):
 
             # test additional random values
             for _ in range(20):
-                rng_key, x_key, precond_key, aux_key = jax.random.split(
-                    state.rng_key, 4
-                )
+                rng_key, x_key = jax.random.split(state.rng_key)
                 x = jax.random.normal(x_key, init_val.shape) # note: not the target
-                state = state.replace(x=x, rng_key = rng_key)
-                precond_state = kernel.preconditioner.maybe_alter_precond_state(
-                    state.base_precond_state, precond_key
-                )
-                state = kernel.update_log_joint(
-                    kernel.refresh_aux_vars(aux_key, state, precond_state),
-                    precond_state
-                )
+                state = state.replace(x = x)
+                state = kernel.update_log_joint(kernel.refresh_aux_vars(state))
                 self.assertEqual(
                     state.tempered_potential,
                     testutils.gaussian_potential(x)

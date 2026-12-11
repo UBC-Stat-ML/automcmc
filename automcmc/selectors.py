@@ -397,7 +397,7 @@ class MaxEJDSelector(StepSizeSelector):
         inc_cond_fn, inc_body_fn = gen_optim_ejd_funcs(kernel, 1)
         dec_cond_fn, dec_body_fn = gen_optim_ejd_funcs(kernel, -1)
 
-        def auto_step_size_fn(state, _):
+        def auto_step_size_fn(state):
             # check EJD for staying put, doubling, and halving
             base_eps = kernel.step_size(state.base_step_size, 0)
             state, base_eps_ejd = expected_jump_dist(base_eps, state)
