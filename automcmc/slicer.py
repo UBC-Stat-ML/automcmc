@@ -2,13 +2,11 @@ from abc import ABCMeta
 from functools import partial
 
 import jax
-from jax import flatten_util
 from jax import numpy as jnp
-from jax import lax
-from jax import random
+from jax.typing import ArrayLike
 
 from automcmc import statistics
-from automcmc.automcmc import AutoMCMC
+from automcmc.automcmc import AutoMCMC, AutoMCMCState
 
 class SliceSampler(AutoMCMC, metaclass=ABCMeta):
     """
@@ -18,7 +16,14 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
     applied. For example, by using one-hot vectors, we can implement
     either the deterministic or random scan versions. Similarly, by
     drawing arbitrary directions at random, we can implement a
-    Hit-and-Run slicer.
+    Hit-and-Run slicer. Theoretically, this can be viewed instead as a
+    two-component Gibbs sampler that 1) updates direction using a Markov
+    update that leaves the direction distribution invariant (thus no need to
+    account for it in the kinetic energy), and 2) updating the position given
+    the direction using the slice-along-lines approach. Note that the latter
+    technically involves manifold sampling. However, the determinant appearing
+    in the co-area formula is constant due to the constraint being linear.
+    Therefore, no change in the target distribution is required.
     """
     def __init__(
         self,
@@ -40,43 +45,53 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         super().__init__(*args, init_base_step_size=init_window_size, **kwargs)
         self.max_grow_steps = max_grow_steps
 
+
     @staticmethod
-    def in_slice(state, target_log_joint):
+    def in_slice(
+        state: AutoMCMCState,
+        target_log_joint: ArrayLike
+        ) -> jax.Array:
         return state.log_joint > target_log_joint
 
-    def init_endpoints(self, rng_key, state, precond_state):
+
+    def init_endpoints(
+            self,
+            rng_key: jax.Array,
+            state: AutoMCMCState
+        ) -> tuple[AutoMCMCState, AutoMCMCState]:
         # randomly place a window of fixed width around the initial `x` in the
         # direction of `p_flat`
         width = state.base_step_size
         p_flat = state.p_flat
-        x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
-        u = random.uniform(rng_key)
+        x_flat, unravel_fn = jax.flatten_util.ravel_pytree(state.x)
+        u = jax.random.uniform(rng_key)
         x_flat_bwd = x_flat - p_flat*width*u
         x_bwd = unravel_fn(x_flat_bwd)
         x_fwd = unravel_fn(x_flat_bwd + p_flat*width)
 
         # make new states, update their log joints, and return
-        bwd_state = self.update_log_joint(
-            state.replace(x=x_bwd), precond_state
-        )
-        fwd_state = self.update_log_joint(
-            state.replace(x=x_fwd), precond_state
-        )
+        # Note: even though p_flat is unchanged, there is no additional cost
+        # involved in calling a full update to the log density buffers, since
+        # the currently implemented slicers use the default AutoMCMC no-op
+        # kinetic energy function.
+        bwd_state = self.update_log_joint(state.replace(x=x_bwd))
+        fwd_state = self.update_log_joint(state.replace(x=x_fwd))
         return bwd_state, fwd_state
+
 
     def grow_slice(
             self,
-            rng_key,
-            bwd_state,
-            fwd_state,
-            target_log_joint,
-            precond_state
-        ):
+            rng_key: jax.Array,
+            bwd_state: AutoMCMCState,
+            fwd_state: AutoMCMCState,
+            target_log_joint: ArrayLike,
+        ) -> tuple[AutoMCMCState, AutoMCMCState]:
+
         width = bwd_state.base_step_size
         max_grow_steps = self.max_grow_steps
 
         # randomly allocate the budget
-        max_grow_steps_bwd = random.randint(rng_key, (), 0, max_grow_steps)
+        max_grow_steps_bwd = jax.random.randint(rng_key, (), 0, max_grow_steps)
         max_grow_steps_fwd = max_grow_steps - max_grow_steps_bwd
 
         # loop condition
@@ -94,25 +109,23 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         # grow function
         def body_fn(dx, carry):
             state, budget = carry
-            x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
+            x_flat, unravel_fn = jax.flatten_util.ravel_pytree(state.x)
             x_new = unravel_fn(x_flat + dx)
-            state = self.update_log_joint(
-                state.replace(x=x_new), precond_state
-            )
+            state = self.update_log_joint(state.replace(x=x_new))
             return (state, budget-1)
 
         # define increment
         fwd_dx = fwd_state.p_flat*width # p_flat should be the same on both states
 
         # grow bwd
-        bwd_state, _ = lax.while_loop(
+        bwd_state, _ = jax.lax.while_loop(
             cond_fn,
             partial(body_fn, -fwd_dx),
             (bwd_state, max_grow_steps_bwd)
         )
 
         # grow fwd
-        fwd_state, _ = lax.while_loop(
+        fwd_state, _ = jax.lax.while_loop(
             cond_fn,
             partial(body_fn, fwd_dx),
             (fwd_state, max_grow_steps_fwd)
@@ -146,12 +159,11 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             bwd_state,
             fwd_state,
             target_log_joint,
-            precond_state
         ):
         # get scalar steps of the initial boundaries
-        x_flat_bwd, unravel_fn = flatten_util.ravel_pytree(bwd_state.x)
-        x_flat_fwd    = flatten_util.ravel_pytree(fwd_state.x)[0]
-        x_flat        = flatten_util.ravel_pytree(init_state.x)[0]
+        x_flat_bwd, unravel_fn = jax.flatten_util.ravel_pytree(bwd_state.x)
+        x_flat_fwd    = jax.flatten_util.ravel_pytree(fwd_state.x)[0]
+        x_flat        = jax.flatten_util.ravel_pytree(init_state.x)[0]
         p_flat        = fwd_state.p_flat
         p_flat_norm   = jnp.linalg.norm(p_flat)
         unit_flat     = p_flat/p_flat_norm
@@ -161,18 +173,19 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         # shrinking loop body
         def body_fn(carry):
             i, rng_key, step_fwd, step_bwd, new_state = carry
-            rng_key, draw_key = random.split(rng_key)
-            u = random.uniform(draw_key)
+            rng_key, draw_key = jax.random.split(rng_key)
+            u = jax.random.uniform(draw_key)
             step_new = step_bwd + u*(step_fwd-step_bwd)
             x_new = unravel_fn(x_flat + step_new*p_flat)
             new_state = self.update_log_joint(
-                new_state.replace(x = x_new), precond_state
+                new_state.replace(x = x_new)
             )
             step_bwd = jnp.where(step_new<0, step_new, step_bwd)
             step_fwd = jnp.where(step_new>0, step_new, step_fwd)
             return (i+1, rng_key, step_fwd, step_bwd, new_state)
 
         # shrinking loop cond
+        eps = jnp.sqrt(jnp.finfo(init_step_bwd.dtype).eps)
         def cond_fn(carry):
             i, _, step_fwd, step_bwd, new_state = carry
             # jax.debug.print(
@@ -180,7 +193,6 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             #     step_bwd, step_fwd, new_state.log_joint, target_log_joint,
             #     ordered=True
             # )
-            eps = jnp.sqrt(jnp.finfo(step_bwd.dtype).eps)
             return jnp.logical_or(
                 i == 0, # always do at least 1 iteration
                 jnp.logical_not(
@@ -192,7 +204,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             )
 
         # shrinking loop
-        *_, step_fwd, step_bwd, new_state = lax.while_loop(
+        *_, step_fwd, step_bwd, new_state = jax.lax.while_loop(
             cond_fn,
             body_fn,
             (0, rng_key, init_step_fwd, init_step_bwd, init_state)
@@ -200,37 +212,37 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
 
         return new_state, step_fwd, step_bwd
 
-    def sample_single_chain(self, state, model_args, model_kwargs):
+
+    def sample_single_chain(
+            self,
+            state: AutoMCMCState,
+            model_args: tuple,
+            model_kwargs: dict
+        ) -> AutoMCMCState:
         # generate rng keys and store the updated master key in the state
         (
             rng_key,
-            precond_key,
-            aux_key,
             init_key,
             height_key,
             grow_key,
             shrink_key
-        ) = random.split(state.rng_key, 7)
+        ) = jax.random.split(state.rng_key, 5)
         state = state.replace(rng_key = rng_key)
 
-        # build a (possibly randomized) preconditioner
-        precond_state = self.preconditioner.maybe_alter_precond_state(
-            state.base_precond_state, precond_key
-        )
-
-        # refresh the direction and update kinetic energy and log-joint
+        # refresh auxiliary variables, update the log joint
+        # density, and finally check if the latter is finite. Since the
+        # position is unchanged after aux var refresh, we may skip recomputing
+        # the tempered potential by using the specialized update method
         state = self.update_log_joint_only_momentum(
-            self.refresh_aux_vars(aux_key, state, precond_state), precond_state
+            self.refresh_aux_vars(state)
         )
 
         # draw a target log height
         # note: y = pi(z)U(0,1) <=> log(y) = logpi(z) - Exp(1)
-        target_log_joint = state.log_joint - random.exponential(height_key)
+        target_log_joint = state.log_joint - jax.random.exponential(height_key)
 
         # init slice endpoints
-        bwd_state, fwd_state = self.init_endpoints(
-            init_key, state, precond_state
-        )
+        bwd_state, fwd_state = self.init_endpoints(init_key, state)
 
         # grow slice
         bwd_state, fwd_state = self.grow_slice(
@@ -238,7 +250,6 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             bwd_state,
             fwd_state,
             target_log_joint,
-            precond_state
         )
 
         # shrink slice
@@ -247,12 +258,8 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             state,
             bwd_state,
             fwd_state,
-            target_log_joint,
-            precond_state
+            target_log_joint
         )
-
-        print(f"old counters: {state.counters}")
-        print(f"next counters: {new_state.counters}")
 
         # collect statistics
         estimated_slice_width = step_fwd-step_bwd # avg of this seems to shrink as d^{-1/2} for N(0,I)
@@ -276,6 +283,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         return new_state
 
 
+
 class DeterministicScanSliceSampler(SliceSampler):
     """
     Deterministic scan Gibbs sampler implemented via slice sampling along
@@ -283,30 +291,36 @@ class DeterministicScanSliceSampler(SliceSampler):
     distribution on the `d` `d`-dimensional one-hot vectors. To update this
     auxiliary variable, we use a deterministic partial refreshment kernel that
     does a circular shift of the `1` element. This of course leaves the uniform
-    measure invariant. And since the measure is uniform, we can resort to the
-    default kinetic energy method (constant 0).
+    measure invariant.
 
     Geman, S. & Geman D. (1984). Stochastic Relaxation, Gibbs Distributions,
     and the Bayesian Restoration of Images. *IEEE Transactions on Pattern
     Analysis and Machine Intelligence*, 6(6), 721--741.
     """
-    def init_extras(self, state):
+    def init_extras(self, state: AutoMCMCState) -> AutoMCMCState:
         """
-        Due to the use of partial refreshment of the auxiliary variable, we
-        must initialize said component as a proper one-hot vector.
+        Due to the use of a Markov update instead of i.i.d. sampling for the
+        direction, we must initialize said component as a proper one-hot
+        vector.
 
         :param state: Initial state.
         :return: State with direction initialized as one-hot vector.
         """
-        init_fn = lambda vec: jax.nn.one_hot(0, len(vec), dtype=vec.dtype)
         if jnp.shape(state.rng_key) == ():
-            p_flat = init_fn(state.p_flat)
+            p_flat = jax.nn.one_hot(0, len(p_flat), dtype=p_flat.dtype)
         else:
-            p_flat = jax.vmap(init_fn)(state.p_flat)
+            p_flat = jax.nn.one_hot(
+                jnp.zeros(p_flat.shape[-2]),
+                p_flat.shape[-1],
+                dtype=p_flat.dtype
+            )
+
         return state.replace(p_flat = p_flat)
 
-    def refresh_aux_vars(self, rng_key, state, precond_state):
+
+    def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
         return state.replace(p_flat = jnp.roll(state.p_flat, 1))
+
 
 
 class HitAndRunSliceSampler(SliceSampler):
@@ -321,8 +335,13 @@ class HitAndRunSliceSampler(SliceSampler):
     """
     # sample p ~ N(0,S), where S is approx the posterior covariance
     # equivalent to v~N(0,I) and p = Lv, with LL^T = S.
-    def refresh_aux_vars(self, rng_key, state, precond_state):
-        v_flat = random.normal(rng_key, jnp.shape(state.p_flat))
-        L = precond_state.var_tril_factor
+    def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
+        # use parent method to possibly randomize the preconditioner
+        state = super().refresh_aux_vars(state)
+
+        # sample direction
+        rng_key, p_key = jax.random.split(state.rng_key)
+        v_flat = jax.random.normal(p_key, jnp.shape(state.p_flat))
+        L = state.precond_state.var_tril_factor
         p_flat = L @ v_flat if jnp.ndim(L) == 2 else L * v_flat
-        return state.replace(p_flat = p_flat)
+        return state.replace(rng_key = rng_key, p_flat = p_flat)

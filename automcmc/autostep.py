@@ -137,7 +137,7 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
         rng_key, accept_key = jax.random.split(state.rng_key)
         state = state.replace(rng_key = rng_key)
 
-        # refresh auxiliary variables (e.g., momentum), update the log joint
+        # refresh auxiliary variables, update the log joint
         # density, and finally check if the latter is finite. Since the
         # position is unchanged after aux var refresh, we may skip recomputing
         # the tempered potential by using the specialized update method

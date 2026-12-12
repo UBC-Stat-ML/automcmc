@@ -366,8 +366,9 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
     def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
         """
         Gibbs update for any auxiliary variables of the sampler that admit
-        i.i.d. sampling. By default, this only updates the possibly randomized
-        preconditioner state.
+        i.i.d. sampling, or more generally, Markov updates that leave their
+        distribution invariant. By default, this only updates the possibly
+        randomized preconditioner state.
 
         :param state: Current state.
         :return: State with updated auxiliary variables.
