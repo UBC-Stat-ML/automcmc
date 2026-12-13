@@ -306,6 +306,7 @@ class DeterministicScanSliceSampler(SliceSampler):
         :param state: Initial state.
         :return: State with direction initialized as one-hot vector.
         """
+        p_flat = state.p_flat
         if jnp.shape(state.rng_key) == ():
             p_flat = jax.nn.one_hot(0, len(p_flat), dtype=p_flat.dtype)
         else:

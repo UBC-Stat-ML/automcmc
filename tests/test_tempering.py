@@ -49,11 +49,10 @@ class TestTempering(unittest.TestCase):
         # check that the result of the (deterministic) involution changes with
         # the inverse temperature of the target
         def vmap_fn(inv_temp):
-            state = init_state._replace(inv_temp = inv_temp)
+            state = init_state.replace(inv_temp = inv_temp)
             state = kernel.involution(
                 state.base_step_size,
                 state,
-                state.base_precond_state
             )
             return state.p_flat[0]
 
@@ -80,12 +79,12 @@ class TestTempering(unittest.TestCase):
                         progress_bar=False
                     )
                     mcmc.run(mcmc_key, *model_args, **model_kwargs)
-                    adapt_stats=mcmc.last_state.stats.adapt_stats
+                    round_stats=mcmc.last_state.round_stats
                     self.assertTrue(
-                        jnp.allclose(adapt_stats.sample_mean, true_mean, atol=0.3, rtol=0.1),
-                        msg=f"sample_mean={adapt_stats.sample_mean} but true_mean={true_mean}"
+                        jnp.allclose(round_stats.sample_mean, true_mean, atol=0.3, rtol=0.1),
+                        msg=f"sample_mean={round_stats.sample_mean} but true_mean={true_mean}"
                     )
-                    sample_sd = jnp.sqrt(adapt_stats.sample_var)
+                    sample_sd = jnp.sqrt(round_stats.sample_var)
                     self.assertTrue(
                         jnp.allclose(sample_sd, true_sd, atol=0.3, rtol=0.15),
                         msg=f"sample_sd={sample_sd} but true_sd={true_sd}"

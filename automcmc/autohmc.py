@@ -137,20 +137,23 @@ class AutoHMC(autostep.AutoStep):
         :return: Updated state.
         """
         # get logprior, loglik and tempered potential, along with their
-        # corresponding gradients
-        log_prior, log_lik = self.logprior_and_loglik(state.x)
+        # corresponding gradients in pytree form
         (
             (log_prior, log_lik),
-            (grad_log_prior, grad_log_lik)
+            (tree_grad_log_prior, tree_grad_log_lik)
         ) = utils.value_and_jac(
             self.logprior_and_loglik,
             jac_fn=jax.jacfwd if self.forward_mode_ad else jax.jacrev
         )(state.x)
+
+        # build tempered versions (need to flatten gradients first)
         temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
             log_prior, log_lik, state.inv_temp
         )
         grad_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            grad_log_prior, grad_log_lik, state.inv_temp
+            jax.flatten_util.ravel_pytree(tree_grad_log_prior)[0],
+            jax.flatten_util.ravel_pytree(tree_grad_log_lik)[0],
+            state.inv_temp
         )
 
         # replace state with updated values and return
