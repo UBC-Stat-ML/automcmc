@@ -8,26 +8,26 @@ from jax import numpy as jnp
 
 ###############################################################################
 # Preconditioner state
-# 
+#
 # The most demanding application is for dense preconditioners. To handle both
 # AutoRWMH and AutoHMC. Let S = Cov(x), M = S^{-1}, an y~N(0,I). We need,
 #   - S, for
 #       - AutoHMC: kinetic energy 0.5p^TM^{-1}p = 0.5*jnp.dot(S@p,p)
 #       - AutoHMC: LF postition update x' = x + eps M^{-1}p = x + eps Sp
-#   - L = chol(S), for 
+#   - L = chol(S), for
 #       - AutoRWMH: proposal x' = x + epsLy
 #   - A factorization of the form M = UU^T for
 #       - AutoHMC: sample momentum p = Uy ~ N(0,M)
-# 
+#
 # The last decomposition can be gotten by manipulating a Cholesky factorization
 # of S, since
-#     S = LL^T <=> M = S^{-1} = (L^T)^{-1}L^{-1} = UU^T  
-# This approach---an O(d^3) chol followed by an O(d^2) triangular solve---is 
+#     S = LL^T <=> M = S^{-1} = (L^T)^{-1}L^{-1} = UU^T
+# This approach---an O(d^3) chol followed by an O(d^2) triangular solve---is
 # much more efficient than doing 2 O(d^3) ops in chol(inv(S)). We don't need
-# U to be lower triangular or even triangular. Any decomposition M=UU^T works. 
+# U to be lower triangular or even triangular. Any decomposition M=UU^T works.
 #
 # An example to check that this works:
-# 
+#
 # # sample a symmetric mat (a.s. posdef) to use as variance
 # var_key, sim_key = random.split(random.key(2176543))
 # N = random.normal(var_key, (2,2))
@@ -60,14 +60,14 @@ PreconditionerState = namedtuple(
     ]
 )
 """
-A :func:`~collections.namedtuple` defining the values associated with a 
+A :func:`~collections.namedtuple` defining the values associated with a
 preconditioner. It consists of the fields:
 
  - **mean** - Estimated target mean.
  - **var** - Estimated and regularized target variance.
- - **var_tril_factor** - A lower-triangular (tril) matrix `L` such that 
+ - **var_tril_factor** - A lower-triangular (tril) matrix `L` such that
      `var == L @ L.T`.
- - **inv_var_triu_factor** - An upper-triangular (triu) matrix `U` such that 
+ - **inv_var_triu_factor** - An upper-triangular (triu) matrix `U` such that
      `inv(var) == U @ U.T`.
 """
 
@@ -133,7 +133,7 @@ def init_base_precond_state(prototype_x_flat, preconditioner):
     if is_dense(preconditioner):
         I = jnp.identity(prototype_x_flat.shape[0],prototype_x_flat.dtype)
         return PreconditionerState(zeros, I, I, I)
-    else: 
+    else:
         ones = jnp.ones_like(prototype_x_flat)
         return PreconditionerState(zeros, ones, ones, ones)
 
@@ -156,24 +156,23 @@ def fix_cond_number(sample_var):
 
 # adapt the base preconditioner state, regularizing to avoid issues with
 # ill-conditioned sample variances
-def adapt_base_precond_state(base_precond_state, adapt_stats):
-    n_samples = adapt_stats.sample_idx
-    sample_var = adapt_stats.sample_var
+def adapt_base_precond_state(base_precond_state, round_stats, n_samples_in_round):
+    sample_var = round_stats.sample_var
     corrected_sample_var = fix_cond_number(sample_var)
 
     # new variance as weighted average of old and corrected sample var
     # note: the decaying schedule is from NumPyro (which says it's from Stan):
     # https://github.com/pyro-ppl/numpyro/blob/ab1f0dc6e954ef7d54724386667e33010b2cfc8b/numpyro/infer/hmc_util.py#L219
-    w_new = n_samples / (n_samples+5)
+    w_new = n_samples_in_round / (n_samples_in_round + 5)
     var = (1-w_new)*base_precond_state.var + w_new*corrected_sample_var
 
     # compute the remaining terms, depending on shape
     if jnp.ndim(sample_var) == 2:
         var_tril_factor = lax.linalg.cholesky(var)
         inv_var_triu_factor = lax.linalg.triangular_solve(
-            var_tril_factor, 
-            jnp.identity(var.shape[-1]), 
-            transpose_a=True, 
+            var_tril_factor,
+            jnp.identity(var.shape[-1]),
+            transpose_a=True,
             lower=True
         )
     else:
@@ -181,5 +180,5 @@ def adapt_base_precond_state(base_precond_state, adapt_stats):
         inv_var_triu_factor = jnp.reciprocal(var_tril_factor)
 
     return PreconditionerState(
-        adapt_stats.sample_mean, var, var_tril_factor, inv_var_triu_factor
+        round_stats.sample_mean, var, var_tril_factor, inv_var_triu_factor
     )

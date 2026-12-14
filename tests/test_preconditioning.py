@@ -30,7 +30,7 @@ class TestPreconditioning(unittest.TestCase):
             preconditioning.FixedDensePreconditioner(),
         )
         sels = (
-            selectors.DeterministicSymmetricSelector(),
+            selectors.SymmetricSelector(),
             selectors.MaxEJDSelector()
         )
         for kernel_class in (AutoMALA, HitAndRunSliceSampler):
@@ -41,7 +41,7 @@ class TestPreconditioning(unittest.TestCase):
                 all_min_ess = []
                 for p in precs:
                     subtest_config={
-                        'kernel_class': kernel_class, 
+                        'kernel_class': kernel_class,
                         'sel_class': type(sel),
                         'prec_class': type(p)
                     }
@@ -50,9 +50,9 @@ class TestPreconditioning(unittest.TestCase):
                             potential_fn = pot_fn, preconditioner = p
                         )
                         mcmc = MCMC(
-                            kernel, 
-                            num_warmup=n_warmup, 
-                            num_samples=n_keep, 
+                            kernel,
+                            num_warmup=n_warmup,
+                            num_samples=n_keep,
                             progress_bar=False
                         )
                         rng_key, mcmc_key = random.split(rng_key)
@@ -78,11 +78,11 @@ class TestPreconditioning(unittest.TestCase):
 
                         # check preconditioner state variance and online estimator against true var
                         if preconditioning.is_dense(p):
-                            last_round_estimate_var = mcmc.last_state.stats.adapt_stats.sample_var
+                            last_round_estimate_var = mcmc.last_state.round_stats.sample_var
                             self.assertTrue(jnp.allclose(S, last_round_used_var, rtol=tol))
                             self.assertTrue(jnp.allclose(S, last_round_estimate_var, rtol=tol))
                         else:
-                            last_round_estimate_var = mcmc.last_state.stats.adapt_stats.sample_var
+                            last_round_estimate_var = mcmc.last_state.round_stats.sample_var
                             self.assertTrue(
                                 jnp.allclose(last_round_estimate_var, diag_S, rtol=tol),
                                 f"last_round_estimate_var={last_round_estimate_var}"

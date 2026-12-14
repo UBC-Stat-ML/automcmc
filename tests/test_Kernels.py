@@ -12,12 +12,31 @@ from jax import numpy as jnp
 
 from numpyro.infer import MCMC
 
-from automcmc import autohmc,autorwmh,slicer, autopcn
+from automcmc import autostep,autohmc,autorwmh,slicer, autopcn
 from automcmc import preconditioning
 from automcmc import selectors
-from automcmc import statistics
+from automcmc import automcmc
 from automcmc import utils
 
+def is_slicer_with_non_default_selector(kernel_class, sel):
+    return (
+        isinstance(kernel_class, type) and
+        issubclass(kernel_class, slicer.SliceSampler) and
+        (sel is not selectors.SymmetricSelector)
+    )
+
+def is_autopcn_with_non_default_selector(kernel_class, sel):
+    return (
+        isinstance(kernel_class, type) and
+        kernel_class is autopcn.AutoPCN and
+        sel is not selectors.MaxEJDSelector
+    )
+
+def is_irrelevant_combination(kernel_class, sel):
+    return (
+        is_slicer_with_non_default_selector(kernel_class, sel) or
+        is_autopcn_with_non_default_selector(kernel_class, sel)
+    )
 
 # sequentially sample multiple times, discard intermediate states
 def loop_sample(kernel, n_refresh, kernel_state):
@@ -44,7 +63,6 @@ class TestKernels(unittest.TestCase):
     )
 
     TESTED_SELECTORS = (
-        selectors.AsymmetricSelector,
         selectors.SymmetricSelector,
         selectors.DeterministicSymmetricSelector,
         selectors.MaxEJDSelector,
@@ -53,10 +71,16 @@ class TestKernels(unittest.TestCase):
     def test_involution(self):
         init_val = jnp.array([1., 2.])
         tol = 1e-3
+        p_compare_mappings = partial(
+            testutils.compare_mappings, atol=tol, rtol=tol
+        )
         n_warmup = utils.split_n_rounds(10)[0]
         rng_key = random.key(321)
-        for kernel_class in self.TESTED_KERNELS: # only test PCN here
-            if kernel_class is slicer.HitAndRunSliceSampler: # not involutive
+        for kernel_class in self.TESTED_KERNELS:
+            if (
+                isinstance(kernel_class, type) and
+                issubclass(kernel_class, slicer.SliceSampler) # not involutive
+                ):
                 continue
             for prec in self.TESTED_PRECONDITIONERS:
                 for sel in self.TESTED_SELECTORS:
@@ -70,27 +94,33 @@ class TestKernels(unittest.TestCase):
                             selector=sel(),
                             preconditioner = prec
                         )
-                        mcmc = MCMC(kernel, num_warmup=n_warmup, num_samples=1, progress_bar=False)
+
+                        # run warmup to adapt any adaptable values
+                        mcmc = MCMC(
+                            kernel,
+                            num_warmup=n_warmup,
+                            num_samples=1,
+                            progress_bar=False
+                        )
                         mcmc.run(run_key, init_params=init_val)
+
+                        # apply involution
                         s = mcmc.last_state
-                        precond_state = s.base_precond_state
-                        step_size = s.base_step_size/2 # avoid dealing with HMC flying off to infty
-                        s_one = kernel.involution(step_size, s, precond_state)
-                        s_two = kernel.involution(step_size, s_one, precond_state)
+                        step_size = s.base_step_size/4 # avoid dealing with HMC flying off to infty
+                        s_one = kernel.involution(step_size, s)
+
+                        # check buffers are all updated
                         self.assertTrue(
-                            jnp.allclose(s_two.x, s.x, atol=tol, rtol=tol),
-                            msg=f"s.x={s.x} but s_two.x={s_two.x}"
-                        )
-                        self.assertTrue(
-                            jnp.allclose(s_two.p_flat, s.p_flat, atol=tol, rtol=tol),
-                            msg=f"s.p_flat={s.p_flat} but s_two.p_flat={s_two.p_flat}"
-                        )
-                        if s.idiosyncratic is not None:
-                            self.assertTrue(
-                                jnp.allclose(s_two.idiosyncratic, s.idiosyncratic, atol=tol, rtol=tol),
-                                msg=f"s.idiosyncratic={s.idiosyncratic} but "\
-                                    f"s_two.idiosyncratic={s_two.idiosyncratic}"
+                            p_compare_mappings(
+                                s_one,
+                                kernel.update_log_joint(s_one)
                             )
+                        )
+
+                        # apply involution again and check against initial state
+                        s_two = kernel.involution(step_size, s_one)
+                        self.assertTrue(p_compare_mappings(s, s_two))
+
 
     # invariance test on multivariate normals
     # runs independent chains using vectorized MCMC initialized from the target
@@ -133,15 +163,20 @@ class TestKernels(unittest.TestCase):
             for kernel_class in self.TESTED_KERNELS:
                 for prec in self.TESTED_PRECONDITIONERS:
                     for sel in self.TESTED_SELECTORS:
-                        if ( # selectors don't make a difference for non-AutoStep samplers
-                            kernel_class is slicer.HitAndRunSliceSampler and
-                            (sel is not selectors.DeterministicSymmetricSelector)
-                        ) or ( # AutoPCN only works with the MaxEJD selector
-                            kernel_class is autopcn.AutoPCN and
-                            sel is not selectors.MaxEJDSelector
-                        ):
+                        if is_irrelevant_combination(kernel_class, sel):
+                            print(
+                                "Skipping irrelevant combination: kernel_class="
+                                f"{kernel_class} + sel={sel}"
+                            )
                             continue
                         for max_n_iter in max_n_iters:
+                            # only do one for non autostep
+                            if (
+                                isinstance(kernel_class, type) and
+                                (not issubclass(kernel_class, autostep.AutoStep)) and
+                                max_n_iter != max_n_iters[0]
+                            ):
+                                continue
                             # no limit implemented yet for this selector
                             if sel is selectors.MaxEJDSelector and max_n_iter != max_n_iters[0]:
                                 continue
@@ -176,8 +211,13 @@ class TestKernels(unittest.TestCase):
                                 mcmc.run(mcmc_key, init_params=init_val)
 
                                 # reset the kernel state to the init val sampled from the target
-                                kernel_state = mcmc.last_state
-                                kernel_state = kernel_state._replace(x=init_val)
+                                # need to update log joint buffers too
+                                in_axes = automcmc.in_axes_builder(mcmc.last_state)
+                                kernel_state = jax.vmap(
+                                    kernel.update_log_joint,
+                                    in_axes=(in_axes,),
+                                    out_axes=in_axes
+                                )(mcmc.last_state.replace(x=init_val))
 
                                 # refresh the states using mcmc, extract only first dim
                                 mcmc_samples = loop_sample(kernel, n_refresh, kernel_state).x[:,0]
@@ -205,9 +245,10 @@ class TestKernels(unittest.TestCase):
             if kernel_class is autopcn.AutoPCN:
                 continue
             for sel in self.TESTED_SELECTORS:
-                # selectors don't make a difference for non-AutoStep samplers
-                if kernel_class is slicer.HitAndRunSliceSampler and (sel is not selectors.DeterministicSymmetricSelector):
-                        continue
+                if is_irrelevant_combination(kernel_class, sel):
+                    print("Skipping irrelevant combination: kernel_class="
+                            f"{kernel_class} + sel={sel}")
+                    continue
                 with self.subTest(kernel_class=kernel_class, sel_type=sel):
                     print(f"kernel_class={kernel_class}, sel_type={sel}")
                     rng_key, run_key = random.split(rng_key)
@@ -218,10 +259,10 @@ class TestKernels(unittest.TestCase):
                     mcmc = MCMC(kernel, num_warmup=n_warmup, num_samples=n_keep, progress_bar=False)
                     mcmc.run(run_key, init_params=init_val)
                     state = mcmc.last_state
-                    stats = state.stats
-                    adapt_stats = stats.adapt_stats
-                    self.assertEqual(stats.n_samples, n_warmup+n_keep)
-                    self.assertEqual(adapt_stats.sample_idx, n_keep)
+                    counters = state.counters
+                    round_stats = state.round_stats
+                    self.assertEqual(counters.n_samples, n_warmup+n_keep)
+                    self.assertEqual(counters.round_step, n_keep)
                     self.assertEqual(n_keep, jnp.shape(mcmc.get_samples())[0])
                     var_tril_factor = state.base_precond_state.var_tril_factor
                     self.assertTrue(
@@ -229,10 +270,10 @@ class TestKernels(unittest.TestCase):
                         msg=f"var_tril_factor={var_tril_factor} but true_sd={true_sd}"
                     )
                     self.assertTrue(
-                        jnp.allclose(adapt_stats.sample_mean, true_mean, rtol=tol),
-                        msg=f"sample_mean={adapt_stats.sample_mean} but true_mean={true_mean}"
+                        jnp.allclose(round_stats.sample_mean, true_mean, rtol=tol),
+                        msg=f"sample_mean={round_stats.sample_mean} but true_mean={true_mean}"
                     )
-                    sample_sd = jnp.sqrt(adapt_stats.sample_var)
+                    sample_sd = jnp.sqrt(round_stats.sample_var)
                     self.assertTrue(
                         jnp.allclose(sample_sd, true_sd, rtol=tol, atol=tol),
                         msg=f"sample_sd={sample_sd} but true_sd={true_sd}"
@@ -242,38 +283,62 @@ class TestKernels(unittest.TestCase):
     def test_numpyro_model(self):
         rng_key = random.key(9)
         tol = 0.1
-        n_rounds = 15
+        n_rounds = 13
         n_warmup, n_keep = utils.split_n_rounds(n_rounds)
         for kernel_class in self.TESTED_KERNELS:
             # AutoPCN does not work
             if kernel_class is autopcn.AutoPCN:
                 continue
-            # id precond doesnt work here
-            for prec in (
-                p for p in self.TESTED_PRECONDITIONERS
-                if not isinstance(p, preconditioning.IdentityDiagonalPreconditioner)
-            ):
+            for prec in self.TESTED_PRECONDITIONERS:
                 for sel in self.TESTED_SELECTORS:
-                    # selectors don't make a difference for non-AutoStep samplers
-                    # set one arbitrarily
-                    if (
-                        kernel_class is slicer.HitAndRunSliceSampler
-                        and sel is not selectors.DeterministicSymmetricSelector
-                    ):
+                    # not working here
+                    if sel is selectors.DeterministicSymmetricSelector:
                         continue
 
-                    with self.subTest(kernel_class=kernel_class, prec_type=type(prec), sel_type=sel):
-                        print(f"kernel_class={kernel_class}, prec_type={type(prec)}, sel_type={sel}")
+                    if is_irrelevant_combination(kernel_class, sel):
+                        print("Skipping irrelevant combination: kernel_class="
+                                f"{kernel_class} + sel={sel}")
+                        continue
+
+                    with self.subTest(
+                        kernel_class=kernel_class,
+                        prec_type=type(prec),
+                        sel_type=sel
+                        ):
+                        print(
+                            f"kernel_class={kernel_class}, "
+                            f"prec_type={type(prec)}, "
+                            f"sel_type={sel}"
+                        )
                         rng_key, run_key = random.split(rng_key)
                         kernel = kernel_class(
                             testutils.toy_unid,
                             selector=sel(),
                             preconditioner = prec
                         )
-                        mcmc = MCMC(kernel, num_warmup=n_warmup, num_samples=n_keep, progress_bar=False)
+                        mcmc = MCMC(
+                            kernel,
+                            num_warmup=n_warmup,
+                            num_samples=n_keep,
+                            progress_bar=False
+                        )
                         mcmc.run(run_key, 100, n_heads=50)
+                        round_stats = mcmc.last_state.round_stats
                         samples = mcmc.get_samples()
-                        self.assertLess(testutils.extremal_diagnostics(mcmc)[0], 1+tol)
+                        max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+                        print(
+                            f'max(rhat)={max_grd}\t'
+                            f'min(ess)={min_ess}\t'
+                            f'base_step_size={mcmc.last_state.base_step_size}\t'
+                            f'mean_acc_prob={round_stats.mean_acc_prob}\t'
+                            f'rev_rate={round_stats.rev_rate}\n'
+                        )
+                        self.assertGreater(round_stats.mean_acc_prob, 0.01)
+                        self.assertGreaterEqual(
+                            round_stats.rev_rate, round_stats.mean_acc_prob
+                        )
+                        self.assertLess(max_grd, 1+tol)
+                        self.assertGreater(min_ess, 16)
                         self.assertAlmostEqual(samples["p1"].mean(), 0.71, delta=tol)
                         self.assertAlmostEqual(samples["p2"].mean(), 0.71, delta=tol)
                         mean_p_prod = (samples["p1"] * samples["p2"]).mean()

@@ -141,31 +141,21 @@ class TestConstrained(unittest.TestCase):
                     self.assertEqual(x_atol, kernel.x_tols['atol'])
                     tol = kernel.solver_options['tol']
                     self.assertEqual(tol, q_atol)
-                    self.assertTrue(state.idiosyncratic.is_satisfied)
+                    self.assertTrue(state.lss.is_satisfied)
                     self.assertLess(
                         utils.newton_fn_value_err(constraint_fn(state.x)), tol
                     )
 
                     # test log joint and velocity refreshment
-                    preconditioner = kernel.preconditioner
-                    precond_state = preconditioner.maybe_alter_precond_state(
-                        state.base_precond_state, 0
-                    )
-                    state = kernel.update_log_joint(
-                        kernel.refresh_aux_vars(refresh_key, state, precond_state),
-                        precond_state
-                    )
                     self.assertAlmostEqual(
                         state.log_prior,
-                        state.idiosyncratic.log_abs_det - potential_fn(state.x),
+                        state.lss.log_abs_det - potential_fn(state.x),
                         delta=tol
                     )
 
                     # test involutive property
-                    state_one = kernel.involution(
-                        step_size, state, precond_state
-                    )
-                    self.assertTrue(state_one.idiosyncratic.is_satisfied)
+                    state_one = kernel.involution(step_size, state)
+                    self.assertTrue(state_one.lss.is_satisfied)
                     self.assertLess(
                         utils.newton_fn_value_err(constraint_fn(state_one.x)),
                         tol
@@ -187,14 +177,12 @@ class TestConstrained(unittest.TestCase):
                         # due to nature of this problem, velocities are also
                         # rotating around, and therefore its density (std
                         # normal) should be preserved
-                        kernel.kinetic_energy(state_one, precond_state),
-                        kernel.kinetic_energy(state, precond_state),
+                        kernel.kinetic_energy_fn(state_one),
+                        kernel.kinetic_energy_fn(state),
                         delta = n_dim*tol
                     )
-                    state_two = kernel.involution(
-                        step_size, state_one, precond_state
-                    )
-                    self.assertTrue(state_two.idiosyncratic.is_satisfied)
+                    state_two = kernel.involution(step_size, state_one)
+                    self.assertTrue(state_two.lss.is_satisfied)
                     self.assertLess(
                         utils.newton_fn_value_err(
                             constraint_fn(state_two.x)
@@ -250,12 +238,14 @@ class TestConstrained(unittest.TestCase):
             selectors.FixedStepSizeSelector(),
             selectors.DeterministicSymmetricSelector(p_hi=0.9),
         ):
+            print(f"sel_type={type(sel)}")
+
             # define sampler
             kernel = constrained.AutoConstrainedRWMH(
                 potential_fn = lambda x: jnp.zeros_like(x,shape=()), # uniform
                 fwd_model=partial(jnp.linalg.norm, keepdims=True),
                 init_obs_output=init_obs_output,
-                init_base_step_size = jnp.reciprocal(jnp.sqrt(n_dim)),
+                init_base_step_size = jax.lax.rsqrt(float(n_dim)),
                 selector = sel
             )
 
@@ -272,7 +262,10 @@ class TestConstrained(unittest.TestCase):
             mcmc.run(mcmc_key, init_params=xs) # init at samples from the target
             samples = mcmc.get_samples(True)
             ys_mcmc = jnp.square(samples[:,-1,0]) # every chain, last step, first coord
-            self.assertGreater(stats.ks_1samp(ys_mcmc, cdf).pvalue, 0.01)
+            p_value = stats.ks_1samp(ys_mcmc, cdf).pvalue
+            print(f"p_value={p_value}")
+            self.assertGreater(p_value, 0.01)
+
 
     def test_sampling_torus(self):
         # T^2 torus embedded in R^3
@@ -314,21 +307,22 @@ class TestConstrained(unittest.TestCase):
         # assumption is "less broken"
         mode = "direct"
         potential_fn = lambda x: jnp.zeros_like(x,shape=()) # uniform
-        n_warm, n_keep = utils.split_n_rounds(13)
-        thinning=16
+        n_warm, n_keep = utils.split_n_rounds(14)
+        thinning=32
         init_params = jnp.ones(3) # init outside level set on purpose
-        extra_fields = ('idiosyncratic.log_abs_det',)
+        extra_fields = ('lss.log_abs_det',)
         for sel in (
-            selectors.FixedStepSizeSelector(),
-            selectors.DeterministicSymmetricSelector(),
+            selectors.FixedStepSizeSelector,
+            selectors.DeterministicSymmetricSelector,
         ):
+            print(f"sel_type={sel}")
             rng_key, mcmc_key = jax.random.split(rng_key)
             kernel = constrained.AutoConstrainedRWMH(
                 potential_fn=potential_fn,
                 constraint_fn=constraint_fn,
                 solver_options={'mode': mode},
                 init_base_step_size = 0.5, # step used in paper
-                selector = sel
+                selector = sel()
             )
             mcmc = MCMC(
                 kernel,
@@ -339,11 +333,15 @@ class TestConstrained(unittest.TestCase):
             )
             mcmc.run(mcmc_key,init_params=init_params, extra_fields=extra_fields)
             max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+            print(f"max_rhat={max_grd}\tmin_ess={min_ess}")
             self.assertLess(max_grd, 1.04)
             self.assertGreater(min_ess, 90)
 
+            # check that log abs det ~0
             log_abs_det = next(iter((mcmc.get_extra_fields().values())))
-            self.assertLess(jnp.abs(log_abs_det).max(), 2*kernel.x_tols['atol']) # check that they are all ~0
+            self.assertLess(jnp.abs(log_abs_det).max(),2*kernel.x_tols['atol'])
+
+            # check samples
             samples = mcmc.get_samples()
             self.assertLessEqual(
                 utils.newton_fn_value_err(jax.vmap(constraint_fn)(samples)),
@@ -369,7 +367,7 @@ class TestConstrained(unittest.TestCase):
         init_params=jnp.full((3,), 0.5) # init in interior of cone
         n_warm, n_keep = utils.split_n_rounds(12)
         thinning=16
-        extra_fields = ('idiosyncratic.log_abs_det',)
+        extra_fields = ('lss.log_abs_det',)
         for sel in (
             selectors.FixedStepSizeSelector(),
             selectors.DeterministicSymmetricSelector(),
@@ -486,7 +484,7 @@ class TestConstrained(unittest.TestCase):
             fwd_model=fwd_model,
             init_obs_output=init_obs_output
         )
-        extra_fields = ('idiosyncratic',)
+        extra_fields = ('lss',)
 
         # run mcmc and get samples
         mcmc = MCMC(
@@ -504,7 +502,7 @@ class TestConstrained(unittest.TestCase):
         self.assertGreater(init_obs_output[0,0], kernel.solver_options['tol'])
 
         # check log abs det factor is 0 across all radii
-        lss_samples = mcmc.get_extra_fields(True)['idiosyncratic']
+        lss_samples = mcmc.get_extra_fields(True)['lss']
         self.assertAlmostEqual(
             0,
             utils.newton_fn_value_err(lss_samples.log_abs_det),
@@ -613,7 +611,7 @@ class TestConstrained(unittest.TestCase):
         n_warm, n_keep = utils.split_n_rounds(n_rounds)
         init_key, mcmc_key = jax.random.split(rng_key)
         init_params = jax.random.uniform(init_key,(3,),minval=-1)
-        extra_fields = ('idiosyncratic.log_abs_det', 'log_prior', 'log_lik')
+        extra_fields = ('lss.log_abs_det', 'log_prior', 'log_lik')
         kernel = constrained.AutoConstrainedRWMH(
             potential_fn = lambda x: jnp.zeros_like(x,shape=()),
             constraint_fn = testutils.double_torus_constraint,
@@ -637,7 +635,7 @@ class TestConstrained(unittest.TestCase):
         # check the factor changes along the surface
         extra_fields_samples = mcmc.get_extra_fields()
         self.assertGreater(
-            extra_fields_samples['idiosyncratic.log_abs_det'].std(),
+            extra_fields_samples['lss.log_abs_det'].std(),
             0.1
         )
 

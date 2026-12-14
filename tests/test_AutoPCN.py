@@ -6,6 +6,9 @@ from jax import numpy as jnp
 
 from automcmc import autopcn, preconditioning
 
+def std_normal(x):
+    return 0.5*jnp.dot(x,x)
+
 class TestAutoPCN(unittest.TestCase):
 
     def test_autopcn(self):
@@ -22,31 +25,41 @@ class TestAutoPCN(unittest.TestCase):
             x_std = jnp.dot(x, U) # == U.T @ x
             return 0.5*jnp.dot(x_std,x_std)
 
-        def std_normal(x):
-            return 0.5*jnp.dot(x,x)
-
         rng_key = random.key(1)
         for p in (std_normal, corr_normal):
-            rng_key, refresh_key, init_key, mcmc_key = random.split(rng_key,4)
+            rng_key, init_key, mcmc_key = random.split(rng_key, 3)
             init_params = random.normal(init_key, S.shape[0])
             if p is corr_normal:
                 prec = preconditioning.FixedDensePreconditioner()
+                init_params = L @ init_params
             else:
                 prec = preconditioning.FixedDiagonalPreconditioner()
             kernel = autopcn.AutoPCN(potential_fn=p, preconditioner=prec)
             init_state = kernel.init(mcmc_key, 0, init_params, (), {})
+
+            # test the ideal case in the correlated case, where the moments are
+            # known exactly
             if p is corr_normal:
-                precond_state = preconditioning.PreconditionerState(
-                    mean = jnp.zeros_like(init_params),
-                    var = S,
-                    var_tril_factor = L,
-                    inv_var_triu_factor= U
+                init_state = init_state.replace(
+                    base_precond_state = preconditioning.PreconditionerState(
+                        mean = jnp.zeros_like(init_params),
+                        var = S,
+                        var_tril_factor = L,
+                        inv_var_triu_factor= U
+                    )
                 )
-            else:
-                precond_state = init_state.base_precond_state
-            s = kernel.update_log_joint(
-                kernel.refresh_aux_vars(refresh_key,init_state,precond_state),
-                precond_state
+
+                # recompute kinetic energy and log joint buffers
+                init_state = kernel.update_log_joint_only_momentum(
+                    kernel.refresh_aux_vars(init_state)
+                )
+
+            # check buffers versus full recompute
+            self.assertTrue(
+                testutils.compare_mappings(
+                    init_state,
+                    kernel.update_log_joint(init_state)
+                )
             )
 
             # check step size lattice respects the limits
@@ -58,14 +71,11 @@ class TestAutoPCN(unittest.TestCase):
             # test invariance of the log joint under rotations when target is
             # Gaussian and the preconditioner matches exactly
             def vmap_fn(eps):
-                sn = kernel.update_log_joint(
-                    kernel.involution(eps, s, precond_state),
-                    precond_state
-                )
+                sn = kernel.involution(eps,init_state)
                 return jnp.array(
                     (
                         sn.log_prior,
-                        -kernel.kinetic_energy(sn,precond_state),
+                        -kernel.kinetic_energy_fn(sn),
                         sn.log_joint
                     )
                 )
@@ -73,7 +83,10 @@ class TestAutoPCN(unittest.TestCase):
             self.assertTrue(
                 jnp.allclose(logprobs[:,0]+logprobs[:,1], logprobs[:,-1])
             )
-            self.assertLess(logprobs[:,-1].std(), 0.01)
+            self.assertTrue(
+                jnp.allclose(logprobs[:,-1], logprobs[:,-1].mean(), rtol=0.001)
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,22 +5,14 @@ import numpy as np
 import jax
 from jax import lax
 from jax import numpy as jnp
-from jax.experimental import checkify
 from jax.typing import ArrayLike
 
 ###############################################################################
 # basic utilities
 ###############################################################################
 
-@checkify.checkify
-def checkified_is_finite(x):
-  checkify.check(lax.is_finite(x), f"Found non-finite value x = {x}")
-  return True
-
-@checkify.checkify
-def checkified_is_zero(x):
-  checkify.check(x==0, f"Expected zero but x = {x}")
-  return True
+def identity(*args):
+    return args
 
 def pytree_norm(x, *args, **kwargs):
     return jnp.linalg.norm(jax.flatten_util.ravel_pytree(x)[0], *args, **kwargs)
@@ -29,7 +21,9 @@ def ceil_log2(x):
     """
     Ceiling of log2(x). Guaranteed to be an integer.
     """
-    n_bits = jax.lax.clz(jnp.zeros_like(x))
+    dt = x.dtype
+    assert np.issubdtype(dt, np.integer)
+    n_bits = dt.itemsize * 8
     return n_bits - jax.lax.clz(x) - (jax.lax.population_count(x)==1)
 
 def numerically_safe_diff(x0, x1):
@@ -46,6 +40,31 @@ def numerically_safe_diff(x0, x1):
         x1-x0
     )
 
+def value_and_jac(fun, jac_fn=jax.jacrev, **jac_fn_kwargs):
+    """
+    Generalize :func:`jax.value_and_grad` to Jacobians, using the duplicated
+    output trick. The motivation for this function is actually that
+    :func:`jax.value_and_grad` does not handle pytree-valued functions, while
+    Jacobian functions do but lack the `value_and` functionality.
+
+    :param fun: function to be differentiated.
+    :param jac_fn: differentiation mode, defaults to :func:`jax.jacrev`.
+    :param jac_fn_kwargs: additional kwargs to `jac_fn`.
+    :return: A function with the same arguments as ``fun`` that evaluates both
+        ``fun`` and the Jacobian of ``fun`` and returns them as a pair
+        (a two-element tuple).
+    """
+    def wrapped(*args, **kwargs):
+        val = fun(*args, **kwargs)
+        return val, val  # Return value twice; second copy acts as aux
+
+    ad_fn = jac_fn(wrapped, has_aux=True, **jac_fn_kwargs)
+
+    def call(*args, **kwargs):
+        jac, val = ad_fn(*args, **kwargs)
+        return val, jac  # Swap order to match jax.value_and_grad
+
+    return call
 
 ###############################################################################
 # Rounds-based sampling arithmetic
