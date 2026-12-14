@@ -30,7 +30,7 @@ class TestPreconditioning(unittest.TestCase):
             preconditioning.FixedDensePreconditioner(),
         )
         sels = (
-            selectors.DeterministicSymmetricSelector(),
+            selectors.SymmetricSelector(),
             selectors.MaxEJDSelector()
         )
         for kernel_class in (AutoMALA, HitAndRunSliceSampler):

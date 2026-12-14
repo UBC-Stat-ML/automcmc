@@ -14,7 +14,7 @@ pip install "automcmc @ git+https://github.com/UBC-Stat-ML/automcmc.git"
 ## Eight-schools example
 
 We apply autoHMC to the classic toy eight schools problem. We use all default
-settings (32 leapfrog steps, `DeterministicSymmetricSelector` for the step
+settings (32 leapfrog steps, `SymmetricSelector` for the step
 size adaptation critetion), except for the preconditioner. Since the problem
 is low dimensional, we can afford to use a full dense mass matrix to drastically
 improve the conditioning of the target.
@@ -76,12 +76,12 @@ as well as a minimum effective sample size of over 100.
 
 ## References
 
-Biron-Lattes, M., Surjanovic, N., Syed, S., Campbell, T., & Bouchard-Côté, A.. (2024). 
+Biron-Lattes, M., Surjanovic, N., Syed, S., Campbell, T., & Bouchard-Côté, A.. (2024).
 [autoMALA: Locally adaptive Metropolis-adjusted Langevin algorithm](https://proceedings.mlr.press/v238/biron-lattes24a.html).
-*Proceedings of The 27th International Conference on Artificial Intelligence and Statistics*, 
+*Proceedings of The 27th International Conference on Artificial Intelligence and Statistics*,
 in *Proceedings of Machine Learning Research* 238:4600-4608.
 
-Liu, T., Surjanovic, N., Biron-Lattes, M., Bouchard-Côté, A., & Campbell, T. (2025). 
+Liu, T., Surjanovic, N., Biron-Lattes, M., Bouchard-Côté, A., & Campbell, T. (2025).
 [AutoStep: Locally adaptive involutive MCMC](https://proceedings.mlr.press/v267/liu25br.html).
 *Proceedings of the 42nd International Conference on Machine Learning*,
 in *Proceedings of Machine Learning Research* 267:39624-39650.

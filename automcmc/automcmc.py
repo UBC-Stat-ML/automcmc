@@ -123,7 +123,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         logprior_and_loglik = None,
         init_base_step_size = 1.0,
         # we need this for all AutoMCMC methods only for step size adapt rule
-        selector = selectors.DeterministicSymmetricSelector(),
+        selector = selectors.SymmetricSelector(),
         preconditioner = preconditioning.FixedDiagonalPreconditioner(),
         init_inv_temp = None,
         optimize_init_params = False

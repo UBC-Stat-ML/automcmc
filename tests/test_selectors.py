@@ -58,7 +58,9 @@ class TestSelectors(unittest.TestCase):
             rng_key, run_key = random.split(rng_key)
             kernel = kernel_class(
                 testutils.toy_unid,
-                selector=selectors.DeterministicSymmetricSelector(max_n_iter=max_n_iter),
+                selector=selectors.DeterministicSymmetricSelector(
+                    max_n_iter=max_n_iter
+                ),
                 init_base_step_size = 100.0 # big number
             )
 

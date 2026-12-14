@@ -49,15 +49,17 @@ class TestTempering(unittest.TestCase):
         # check that the result of the (deterministic) involution changes with
         # the inverse temperature of the target
         def vmap_fn(inv_temp):
-            state = init_state.replace(inv_temp = inv_temp)
+            state = kernel.update_log_joint(
+                init_state.replace(inv_temp = inv_temp)
+            )
             state = kernel.involution(
-                state.base_step_size,
+                state.base_step_size/4, # guard against divergence for some inv temp
                 state,
             )
             return state.p_flat[0]
 
         signatures = jax.vmap(vmap_fn)(jnp.linspace(0,1,10))
-        self.assertGreater(signatures.std(), jnp.finfo(signatures.dtype).eps)
+        self.assertGreater(signatures.std(), 0.2)
 
     def test_tempered_moments(self):
         n_rounds = 14
