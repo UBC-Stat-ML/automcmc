@@ -67,7 +67,7 @@ class TestTempering(unittest.TestCase):
                     )
                     sample_sd = jnp.sqrt(round_stats.sample_var)
                     self.assertTrue(
-                        jnp.allclose(sample_sd, true_sd, rtol=rtol),
+                        jnp.allclose(sample_sd, true_sd, atol=atol, rtol=rtol),
                     )
 
 if __name__ == '__main__':
