@@ -106,7 +106,7 @@ class TestKernels(unittest.TestCase):
 
                         # apply involution
                         s = mcmc.last_state
-                        step_size = s.base_step_size/2 # avoid dealing with HMC flying off to infty
+                        step_size = s.base_step_size/4 # avoid dealing with HMC flying off to infty
                         s_one = kernel.involution(step_size, s)
 
                         # check buffers are all updated
