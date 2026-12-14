@@ -307,21 +307,22 @@ class TestConstrained(unittest.TestCase):
         # assumption is "less broken"
         mode = "direct"
         potential_fn = lambda x: jnp.zeros_like(x,shape=()) # uniform
-        n_warm, n_keep = utils.split_n_rounds(13)
-        thinning=16
+        n_warm, n_keep = utils.split_n_rounds(14)
+        thinning=32
         init_params = jnp.ones(3) # init outside level set on purpose
         extra_fields = ('lss.log_abs_det',)
         for sel in (
-            selectors.FixedStepSizeSelector(),
-            selectors.DeterministicSymmetricSelector(),
+            selectors.FixedStepSizeSelector,
+            selectors.DeterministicSymmetricSelector,
         ):
+            print(f"sel_type={sel}")
             rng_key, mcmc_key = jax.random.split(rng_key)
             kernel = constrained.AutoConstrainedRWMH(
                 potential_fn=potential_fn,
                 constraint_fn=constraint_fn,
                 solver_options={'mode': mode},
                 init_base_step_size = 0.5, # step used in paper
-                selector = sel
+                selector = sel()
             )
             mcmc = MCMC(
                 kernel,
@@ -332,11 +333,15 @@ class TestConstrained(unittest.TestCase):
             )
             mcmc.run(mcmc_key,init_params=init_params, extra_fields=extra_fields)
             max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+            print(f"max_rhat={max_grd}\tmin_ess={min_ess}")
             self.assertLess(max_grd, 1.04)
             self.assertGreater(min_ess, 90)
 
+            # check that log abs det ~0
             log_abs_det = next(iter((mcmc.get_extra_fields().values())))
-            self.assertLess(jnp.abs(log_abs_det).max(), 2*kernel.x_tols['atol']) # check that they are all ~0
+            self.assertLess(jnp.abs(log_abs_det).max(),2*kernel.x_tols['atol'])
+
+            # check samples
             samples = mcmc.get_samples()
             self.assertLessEqual(
                 utils.newton_fn_value_err(jax.vmap(constraint_fn)(samples)),
