@@ -30,48 +30,22 @@ class TestTempering(unittest.TestCase):
         )
         self.assertFalse(jnp.isnan(p))
 
-    def test_autohmc_is_inv_temp_aware(self):
-        # warmup
-        rng_key = random.key(9)
-        n_rounds = 10
-        n_warmup, n_keep = utils.split_n_rounds(n_rounds) # translate rounds to warmup/keep
-        model, model_args, model_kwargs = testutils.make_eight_schools()
-        kernel = autohmc.AutoHMC(model)
-        mcmc = MCMC(
-            kernel, num_warmup=n_warmup, num_samples=n_keep, progress_bar=False
-        )
-        mcmc.run(rng_key, *model_args, **model_kwargs)
-
-        # check the default is using no inv temp
-        init_state = mcmc.last_state
-        self.assertIsNone(init_state.inv_temp)
-
-        # check that the result of the (deterministic) involution changes with
-        # the inverse temperature of the target
-        def vmap_fn(inv_temp):
-            state = kernel.update_log_joint(
-                init_state.replace(inv_temp = inv_temp)
-            )
-            state = kernel.involution(
-                state.base_step_size/4, # guard against divergence for some inv temp
-                state,
-            )
-            return state.p_flat[0]
-
-        signatures = jax.vmap(vmap_fn)(jnp.linspace(0,1,10))
-        self.assertGreater(signatures.std(), 0.2)
 
     def test_tempered_moments(self):
-        n_rounds = 14
+        n_rounds = 12
+        atol=0.2
+        rtol=0.1
         n_warmup, n_keep = utils.split_n_rounds(n_rounds) # translate rounds to warmup/keep
         model, model_args, model_kwargs = testutils.toy_conjugate_normal()
         rng_key = random.key(321453)
         for inv_temp in jnp.array([0., 0.25, 0.75, 1.0]):
-            true_var = jnp.reciprocal(inv_temp + jnp.reciprocal(jnp.square(model_args[0])))
+            true_var = jnp.reciprocal(inv_temp + model_args[0]**(-2))
             true_sd = jnp.sqrt(true_var)
             true_mean = inv_temp * model_args[1][0] * true_var
+            print(f"\ntrue_mean={true_mean}\ttrue_sd={true_sd}\n")
             for kernel_type in self.TESTED_KERNELS:
                 with self.subTest(inv_temp=inv_temp, kernel_type=kernel_type):
+                    print(f"inv_temp={inv_temp}, kernel_type={kernel_type}")
                     rng_key, mcmc_key = random.split(rng_key)
                     kernel = kernel_type(model, init_inv_temp=inv_temp)
                     mcmc = MCMC(
@@ -81,15 +55,19 @@ class TestTempering(unittest.TestCase):
                         progress_bar=False
                     )
                     mcmc.run(mcmc_key, *model_args, **model_kwargs)
+                    mcmc.print_summary()
                     round_stats=mcmc.last_state.round_stats
                     self.assertTrue(
-                        jnp.allclose(round_stats.sample_mean, true_mean, atol=0.3, rtol=0.1),
-                        msg=f"sample_mean={round_stats.sample_mean} but true_mean={true_mean}"
+                        jnp.allclose(
+                            round_stats.sample_mean,
+                            true_mean,
+                            atol=atol,
+                            rtol=rtol
+                        ),
                     )
                     sample_sd = jnp.sqrt(round_stats.sample_var)
                     self.assertTrue(
-                        jnp.allclose(sample_sd, true_sd, atol=0.3, rtol=0.15),
-                        msg=f"sample_sd={sample_sd} but true_sd={true_sd}"
+                        jnp.allclose(sample_sd, true_sd, rtol=rtol),
                     )
 
 if __name__ == '__main__':

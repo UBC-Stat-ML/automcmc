@@ -5,8 +5,9 @@ import jax
 from jax.typing import ArrayLike
 from jax import flatten_util, random, numpy as jnp
 
-from automcmc import utils, autostep, preconditioning, optimization
-from automcmc.automcmc import AutoMCMCState
+import chex
+
+from automcmc import utils, autostep, optimization
 from automcmc.preconditioning import (
     Preconditioner,
     IdentityDiagonalPreconditioner
@@ -232,6 +233,16 @@ class LevelSetHandlerQR(LevelSetHandler):
 # Sampler definition
 ###############################################################################
 
+@chex.dataclass(frozen=True)
+class AutoConstrainedState(autostep.AutoStepState):
+    """
+    Extends :class:`autostep.AutoStepState` to keep track of levelset info.
+    """
+
+    lss: LevelSetState | None = None
+    """An instance of :class:`LevelSetState`."""
+
+
 class AutoConstrainedRWMH(autostep.AutoStep):
     """
     Implementation of constrained random walk Metropolis-Hastings as described
@@ -305,7 +316,6 @@ class AutoConstrainedRWMH(autostep.AutoStep):
             term in the co-area formula to the total log probability? Defaults
             to `True`.
 
-
         .. rubric:: References
 
         [1] Zappa, E., Holmes-Cerfon, M. & Goodman, J. (2018).
@@ -349,6 +359,8 @@ class AutoConstrainedRWMH(autostep.AutoStep):
 
         self.levelset_finder_settings = levelset_finder_settings
         self.add_coarea_factor = add_coarea_factor
+        self.state_class = AutoConstrainedState
+
 
     def proj_level_set(
             self,
@@ -412,6 +424,7 @@ class AutoConstrainedRWMH(autostep.AutoStep):
             length=n_iter
         )[0][0]
 
+
     def init_lss_and_project(self, x, init_obs_output):
         # Home in on the levelset using gradient descent (currently NADAMW)
         # This is required because Newton's method fails when started too far
@@ -468,9 +481,10 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         return unravel_fn(x_flat), lss, full_rank, diagnostics
 
 
+    # initialize the level set information
     # TODO: extract `fwd_model` for numpyro models (via a deterministic
     # stmtnt+model_kwargs or a Delta dist (problem: breaks log_prob))
-    def init_extras(self, state):
+    def init_extras(self, state: AutoConstrainedState) -> AutoConstrainedState:
         rng_key_shape = jnp.shape(state.rng_key)
         if rng_key_shape == ():
             x, lss, full_rank, diagnostics = self.init_lss_and_project(
@@ -498,60 +512,92 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         )
 
         # return updated state
-        return state._replace(x = x, idiosyncratic = lss)
+        return state.replace(x = x, lss = lss)
 
-    def kinetic_energy_fn(self, state, precond_state):
+
+    def kinetic_energy_fn(
+            self,
+            state: AutoConstrainedState
+        ) -> jax.Array:
         return 0.5*jnp.dot(state.p_flat, state.p_flat)
 
+
     # sample and project to tangent space
-    def refresh_aux_vars(self, rng_key, state, precond_state):
-        return state._replace(
+    def refresh_aux_vars(
+            self,
+            state: AutoConstrainedState
+        ) -> AutoConstrainedState:
+        # use parent method to possibly randomize the preconditioner and draw
+        # selector parameters
+        state = super().refresh_aux_vars(state)
+
+        # sample momentum
+        rng_key, p_key = jax.random.split(state.rng_key)
+        return state.replace(
+            rng_key = rng_key,
             p_flat = self.levelset_handler.proj_normal_tangent(
                 self.fwd_model, # Jac[fwd-mod] == Jac[constraint]
-                state.idiosyncratic,
-                random.normal(rng_key, jnp.shape(state.p_flat))
+                state.lss,
+                random.normal(p_key, jnp.shape(state.p_flat))
             )[-1]
         )
+
 
     # need to
     #   - add the log of the co-area formula factor
     #   - make the likelihood 0 when constraint is not satisfied, so that
     #     solver failures are handled gracefully by the autostep executors
-    def postprocess_logprior_and_loglik(self, state, log_prior, log_lik):
-        lss = state.idiosyncratic
+    def postprocess_logprior_and_loglik(
+            self,
+            state: AutoConstrainedState,
+            log_prior: ArrayLike,
+            log_lik: ArrayLike
+        ) -> tuple[jax.Array, jax.Array]:
+        lss = state.lss
         if self.add_coarea_factor:
             log_prior += lss.log_abs_det
         log_lik = jnp.where(lss.is_satisfied, log_lik, -jnp.inf)
         return log_prior, log_lik
 
+
     # check closeness of ambient space vectors by using a symmetric check
     # (i.e., invariant to flipping x<->y) based on L^2-norms
     # better than jnp.allclose which is == all(jnp.isclose)
-    def close_in_ambient_space(self, x, y):
+    def close_in_ambient_space(
+            self,
+            x: ArrayLike,
+            y: ArrayLike
+        ) -> jax.Array:
         return utils.symmetric_allclose(
             x, y, self.x_tols['rtol'], self.x_tols['atol']
         )
 
+
     # need to actually build the roundtrip state because involution is not
     # guaranteed to succeed
-    def maybe_get_roundtrip_state(self, step_size, next_state, precond_state):
-        return self.involution(step_size, next_state, precond_state)
+    def maybe_get_roundtrip_state(
+            self,
+            step_size: ArrayLike,
+            next_state: AutoConstrainedState
+        ) -> AutoConstrainedState:
+        return self.involution(step_size, next_state)
+
 
     def reversibility_check(
             self,
-            initial_state: AutoMCMCState,
-            proposed_state: AutoMCMCState,
-            roundtrip_state: AutoMCMCState
+            initial_state: AutoConstrainedState,
+            proposed_state: AutoConstrainedState,
+            roundtrip_state: AutoConstrainedState
         ) -> bool:
         # check proposed state is feasible
-        passed = proposed_state.idiosyncratic.is_satisfied
+        passed = proposed_state.lss.is_satisfied
         DEBUG_CONSTRAINED_SAMPLING and jax.debug.print(
             "Prop state is feasible: {}", passed, ordered=True
         )
 
         # check roundtrip state is feasible
         passed = jnp.logical_and(
-            passed, roundtrip_state.idiosyncratic.is_satisfied
+            passed, roundtrip_state.lss.is_satisfied
         )
         DEBUG_CONSTRAINED_SAMPLING and jax.debug.print(
             "and rt state is feasible: {}", passed, ordered=True
@@ -589,7 +635,11 @@ class AutoConstrainedRWMH(autostep.AutoStep):
     #   - position is updated by moving along velocity and projecting
     #   - velocity is updated by projecting the displacement vector and then
     #     flipping the sign
-    def involution(self, step_size, state, precond_state):
+    def involution(
+            self,
+            step_size: ArrayLike,
+            state: AutoConstrainedState
+        ) -> AutoConstrainedState:
         # move outside the level set: x <- x+s*v
         x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
         v_flat = state.p_flat
@@ -597,7 +647,7 @@ class AutoConstrainedRWMH(autostep.AutoStep):
 
         # project back to level set
         x_flat_new, lss, _ = self.proj_level_set(
-            x_flat_out, state.idiosyncratic
+            x_flat_out, state.lss
         )
 
         # transport the velocity by projecting the flipped displacement vector
@@ -610,9 +660,11 @@ class AutoConstrainedRWMH(autostep.AutoStep):
             x_flat - x_flat_new
         )[-1] / step_size
 
-        # flip sign of the velocity, update state and return
-        return state._replace(
-            x = unravel_fn(x_flat_new),
-            p_flat = flipped_v_flat,
-            idiosyncratic = lss
+        # update state, recompute log densities, and return
+        return self.update_log_joint(
+            state.replace(
+                x = unravel_fn(x_flat_new),
+                p_flat = flipped_v_flat,
+                lss = lss
+            )
         )

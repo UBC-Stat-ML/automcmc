@@ -1,8 +1,4 @@
-from functools import partial
-
 import jax
-from jax import flatten_util
-from jax import lax
 from jax import numpy as jnp
 from jax import random
 from jax.typing import ArrayLike
@@ -11,7 +7,6 @@ import chex
 
 from automcmc import autostep
 from automcmc import tempering
-from automcmc import preconditioning
 from automcmc import utils
 
 @chex.dataclass(frozen=True)
@@ -116,16 +111,16 @@ class AutoHMC(autostep.AutoStep):
         self.state_class = AutoHMCState
 
 
+    # compute kinetic energy
+    # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
+    # opposed to the "velocity" convention used by autoRWMH.
+    # This is to minimize the number of matrix operations per leapfrog step.
     def kinetic_energy_fn(self, state):
-        # compute kinetic energy
-        # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
-        # opposed to the "velocity" convention used by autoRWMH.
-        # This is to minimize the number of matrix operations per leapfrog step.
         prec_p_flat = precondition_momentum(state)
         return 0.5*jnp.dot(prec_p_flat, state.p_flat)
 
 
-    def update_log_joint_skip_momentum(
+    def update_log_densities_skip_momentum(
             self,
             state: AutoHMCState,
         ) -> AutoHMCState:
@@ -183,16 +178,16 @@ class AutoHMC(autostep.AutoStep):
             step_size: ArrayLike,
             state: AutoHMCState
         ) -> AutoHMCState:
+
         # inner loop function for full position and velocity updates
         def integrator_scan_body_fn(state, _):
             # update position and then gradient
-            state = self.update_log_joint_skip_momentum(
+            state = self.update_log_densities_skip_momentum(
                 position_step(state, step_size)
             )
 
             # update velocity using the new gradient and return
             return velocity_step(state, step_size), None
-
 
         # first velocity half-step using the cached gradient at the current
         # position
@@ -209,7 +204,7 @@ class AutoHMC(autostep.AutoStep):
         )[0]
 
         # final full position step with gradient update
-        state = self.update_log_joint_skip_momentum(
+        state = self.update_log_densities_skip_momentum(
             position_step(state, step_size)
         )
 

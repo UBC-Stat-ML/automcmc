@@ -143,20 +143,13 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         self.state_class = AutoMCMCState
 
 
-    def init_state(
+    def init_single_state_skeleton(
             self,
             initial_params: Any,
             rng_key: jax.Array
         ) -> AutoMCMCState:
-        """
-        Initialize the state of the sampler.
-
-        :param initial_params: Initial values for the latent parameters.
-        :param rng_key: The PRNG key that the sampler should use for simulation.
-        :return: The initial state of the sampler.
-        """
         x_flat = flatten_util.ravel_pytree(initial_params)[0]
-        state = self.state_class(
+        return self.state_class(
             x = initial_params,
             p_flat = jnp.zeros_like(x_flat),
             rng_key = rng_key,
@@ -174,9 +167,6 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             ),
         )
 
-        # refresh auxiliary variables and compute all the log density stuff
-        return self.update_log_joint(self.refresh_aux_vars(state))
-
 
     def init_extras(self, state: AutoMCMCState) -> AutoMCMCState:
         """
@@ -185,6 +175,66 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         the possibility of running in vectorized mode.
         """
         return state
+
+
+    def init_state(
+            self,
+            initial_params: Any,
+            rng_key: jax.Array
+        ) -> AutoMCMCState:
+        """
+        Initialize the state of the sampler. See :meth:`init_extras` for a way
+        to customize the initialization to fit a specific sampler's
+        requirements.
+
+        :param initial_params: Initial values for the latent parameters.
+        :param rng_key: The PRNG key that the sampler should use for simulation.
+        :return: The initial state of the sampler.
+        """
+        # check if we are running in vectorized mode
+        is_vectorized = jnp.shape(rng_key) != ()
+
+        # build the skeleton
+        if is_vectorized:
+            initial_state = jax.vmap(self.init_single_state_skeleton)(
+                initial_params, rng_key
+            )
+
+            # The above makes a broadcasted Counters object, which is useless
+            # since all chains move in lockstep. We undo this here
+            initial_state = initial_state.replace(
+                counters = statistics.Counters()
+            )
+
+            # adjust the sampling function in case of vectorization
+            in_axes_state = in_axes_builder(initial_state)
+            self._step_fn = jax.vmap(
+                self._step_fn,
+                # handle model_args and kwargs
+                in_axes = (in_axes_state, None, None),
+                # this forces the output Counters to have the required
+                # singleton structure; see
+                # https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
+                out_axes = in_axes_state
+            )
+        else:
+            initial_state = self.init_single_state_skeleton(
+                initial_params, rng_key
+            )
+
+        # carry out any other initialization required by the kernel
+        initial_state = self.init_extras(initial_state)
+
+        # refresh auxiliary variables and compute all the log density stuff
+        fn = lambda s: self.update_log_joint(self.refresh_aux_vars(s))
+        if is_vectorized:
+            initial_state = jax.vmap(
+                fn, in_axes = (in_axes_state,), out_axes = in_axes_state
+            )(initial_state)
+        else:
+            initial_state = fn(initial_state)
+
+        return initial_state
 
 
     # Note: this is called by the enclosing numpyro.infer.MCMC object, from the
@@ -267,35 +317,8 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
                 **settings
             )
 
-        # initialize the state of the sampler
-        if is_vectorized:
-            initial_state = jax.vmap(self.init_state)(initial_params, rng_key)
-
-            # The above makes a broadcasted Counters object, which is useless
-            # since all chains move in lockstep. We undo this here
-            initial_state = initial_state.replace(
-                counters = statistics.Counters()
-            )
-        else:
-            initial_state = self.init_state(initial_params, rng_key)
-
-        # carry out any other initialization required by the kernel
-        initial_state = self.init_extras(initial_state)
-
-        # adjust the sampling function in case of vectorization
-        if is_vectorized:
-            in_axes_state = in_axes_builder(initial_state)
-            self._step_fn = jax.vmap(
-                self._step_fn,
-                # handle model_args and kwargs
-                in_axes=(in_axes_state, None, None),
-                # this forces the output Counters to have the required
-                # singleton structure; see
-                # https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
-                out_axes=in_axes_state
-            )
-
-        return initial_state
+        # initialize state and return
+        return self.init_state(initial_params, rng_key)
 
 
     @property
@@ -403,7 +426,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         )
 
 
-    def update_log_joint_skip_momentum(
+    def update_log_densities_skip_momentum(
             self,
             state: AutoMCMCState,
         ) -> AutoMCMCState:
@@ -448,7 +471,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         :return: Updated state.
         """
         return self.update_log_joint_only_momentum(
-            self.update_log_joint_skip_momentum(state)
+            self.update_log_densities_skip_momentum(state)
         )
 
 

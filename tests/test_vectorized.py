@@ -45,7 +45,7 @@ class TestVectorized(unittest.TestCase):
     def test_vectorized(self):
         rng_key = random.key(9)
         n_chains = 4
-        n_rounds = 4
+        n_rounds = 10
         n_warmup, n_keep = utils.split_n_rounds(n_rounds)
         model, model_args, model_kwargs = testutils.make_eight_schools()
         for kernel_class in self.TESTED_KERNELS:
