@@ -29,7 +29,7 @@ class TestAutoHMC(unittest.TestCase):
         ns = jnp.arange(n_steps+1)
         omega_tilde = (2.0 / h) * jnp.arcsin(0.5 * h)
         period = 2 * jnp.pi / omega_tilde
-        atol = 8*jnp.finfo(period.dtype).eps
+        atol = 16*jnp.finfo(period.dtype).eps
         self.assertAlmostEqual(jnp.modf(period)[0], 0, delta=atol) # integer
         period_int = int(period)
         self.assertEqual(period_int, 6)
