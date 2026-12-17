@@ -18,6 +18,11 @@ class StepSizeSelector(ABC):
     at each Markov step.
     """
 
+    # have this default so that the API is unified
+    def __init__(self, *args, **kwargs):
+        pass
+
+
     def draw_parameters(self, rng_key):
         """
         Draw the random parameters used (if any) by the selector. By default

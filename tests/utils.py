@@ -10,6 +10,10 @@ import jax.numpy as jnp
 import numpyro
 import numpyro.distributions as dist
 
+from automcmc import slicer, autopcn
+from automcmc import preconditioning
+from automcmc import selectors
+
 # note: fields with `None` values (like inv_temp here)
 # are dropped, so as long as both states have `None`s
 # at the same positions this returns `True`.
@@ -26,6 +30,35 @@ def compare_mappings(s1: Mapping, s2: Mapping, **allclose_kwargs) -> bool:
             print(f"s2[{k}]: {s2[k]}")
 
     return False
+
+
+def is_deterministic_scan_slicer_with_non_default_prec(kernel_class, prec):
+    return (
+        isinstance(kernel_class, type) and
+        issubclass(kernel_class, slicer.SliceSampler) and
+        not isinstance(prec, preconditioning.IdentityDiagonalPreconditioner)
+    )
+
+def is_slicer_with_non_default_selector(kernel_class, sel):
+    return (
+        isinstance(kernel_class, type) and
+        issubclass(kernel_class, slicer.SliceSampler) and
+        (sel is not selectors.SymmetricSelector)
+    )
+
+def is_autopcn_with_non_default_selector(kernel_class, sel):
+    return (
+        isinstance(kernel_class, type) and
+        kernel_class is autopcn.AutoPCN and
+        sel is not selectors.MaxEJDSelector
+    )
+
+def is_irrelevant_combination(kernel_class, sel, prec):
+    return (
+        is_slicer_with_non_default_selector(kernel_class, sel) or
+        is_autopcn_with_non_default_selector(kernel_class, sel) or
+        is_deterministic_scan_slicer_with_non_default_prec(kernel_class, prec)
+    )
 
 ###############################################################################
 # toy examples
