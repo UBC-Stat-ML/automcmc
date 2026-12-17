@@ -2,9 +2,9 @@ from abc import ABC, abstractmethod
 
 from collections import namedtuple
 
-import jax
 from jax import lax
 from jax import numpy as jnp
+from jax.typing import ArrayLike
 
 ###############################################################################
 # Preconditioner state
@@ -71,6 +71,26 @@ preconditioner. It consists of the fields:
      `inv(var) == U @ U.T`.
 """
 
+def preconditioner_state_from_moments(
+        mean: ArrayLike,
+        var: ArrayLike
+    ) -> PreconditionerState:
+    assert jnp.ndim(var) >= 1
+    assert jnp.shape(mean)[0] == jnp.shape(var)[0]
+    if jnp.ndim(var) == 2:
+        var_tril_factor = lax.linalg.cholesky(var)
+        inv_var_triu_factor = lax.linalg.triangular_solve(
+            var_tril_factor,
+            jnp.identity(var.shape[-1]),
+            transpose_a=True,
+            lower=True
+        )
+    else:
+        var_tril_factor = jnp.sqrt(var)
+        inv_var_triu_factor = jnp.reciprocal(var_tril_factor)
+
+    return PreconditionerState(mean, var, var_tril_factor, inv_var_triu_factor)
+
 ###############################################################################
 # type definitions
 ###############################################################################
@@ -128,7 +148,10 @@ def is_dense(preconditioner):
 ###############################################################################
 
 # initialization
-def init_base_precond_state(prototype_x_flat, preconditioner):
+def init_base_precond_state(
+        prototype_x_flat: ArrayLike,
+        preconditioner: Preconditioner
+    ) -> PreconditionerState:
     zeros = jnp.zeros_like(prototype_x_flat)
     if is_dense(preconditioner):
         I = jnp.identity(prototype_x_flat.shape[0],prototype_x_flat.dtype)
@@ -136,6 +159,7 @@ def init_base_precond_state(prototype_x_flat, preconditioner):
     else:
         ones = jnp.ones_like(prototype_x_flat)
         return PreconditionerState(zeros, ones, ones, ones)
+
 
 def fix_cond_number(sample_var):
     eps = jnp.finfo(sample_var.dtype).eps
@@ -154,6 +178,7 @@ def fix_cond_number(sample_var):
 
     return corrected_sample_var
 
+
 # adapt the base preconditioner state, regularizing to avoid issues with
 # ill-conditioned sample variances
 def adapt_base_precond_state(base_precond_state, round_stats, n_samples_in_round):
@@ -166,19 +191,4 @@ def adapt_base_precond_state(base_precond_state, round_stats, n_samples_in_round
     w_new = n_samples_in_round / (n_samples_in_round + 5)
     var = (1-w_new)*base_precond_state.var + w_new*corrected_sample_var
 
-    # compute the remaining terms, depending on shape
-    if jnp.ndim(sample_var) == 2:
-        var_tril_factor = lax.linalg.cholesky(var)
-        inv_var_triu_factor = lax.linalg.triangular_solve(
-            var_tril_factor,
-            jnp.identity(var.shape[-1]),
-            transpose_a=True,
-            lower=True
-        )
-    else:
-        var_tril_factor = jnp.sqrt(var)
-        inv_var_triu_factor = jnp.reciprocal(var_tril_factor)
-
-    return PreconditionerState(
-        round_stats.sample_mean, var, var_tril_factor, inv_var_triu_factor
-    )
+    return preconditioner_state_from_moments(round_stats.sample_mean, var)
