@@ -224,11 +224,12 @@ class TestConstrained(unittest.TestCase):
         xs = (zs.T / jnp.linalg.norm(zs, axis=-1)).T
 
         # calibrate
-        ks_stat_threshold=1.5*stats.ks_1samp(np.square(xs),cdf).statistic.max()
+        ks_pval_threshold=stats.ks_1samp(np.square(xs),cdf).pvalue.min()/10
+        print(f"\nks_pval_threshold={ks_pval_threshold}")
 
         # fixed mcmc params
         n_warm, n_keep = utils.split_n_rounds(10)
-        thinning = n_keep
+        step_size = jax.lax.rsqrt(float(n_dim))
         init_obs_output = jnp.ones((n_sim,1)) # we want indep chains on fixed level set
         for sel in (
             selectors.FixedStepSizeSelector(),
@@ -241,7 +242,7 @@ class TestConstrained(unittest.TestCase):
                 potential_fn = lambda x: jnp.zeros_like(x,shape=()), # uniform
                 fwd_model=partial(jnp.linalg.norm, keepdims=True),
                 init_obs_output=init_obs_output,
-                init_base_step_size = jax.lax.rsqrt(float(n_dim)),
+                init_base_step_size = step_size,
                 selector = sel
             )
 
@@ -250,7 +251,7 @@ class TestConstrained(unittest.TestCase):
                 kernel,
                 num_warmup=n_warm,
                 num_samples=n_keep,
-                thinning=thinning,
+                thinning=n_keep,
                 num_chains=n_sim,
                 chain_method="vectorized",
                 progress_bar=False
@@ -261,10 +262,10 @@ class TestConstrained(unittest.TestCase):
             # check invariance of all the marginals (same dist)
             ys_mcmc = jnp.square(samples[:,-1]) # every chain, last step, all coords
             ks_res = stats.ks_1samp(ys_mcmc, cdf)
+            min_pval = ks_res.pvalue.min()
             print(f"max(statistic)={ks_res.statistic.max()}")
-            print(f"min(pvalue)={ks_res.pvalue.min()}")
-            print()
-            self.assertLess(ks_res.statistic.max(), ks_stat_threshold)
+            print(f"min(pvalue)={min_pval}\n")
+            self.assertGreater(min_pval, ks_pval_threshold)
 
 
     def test_sampling_torus(self):
