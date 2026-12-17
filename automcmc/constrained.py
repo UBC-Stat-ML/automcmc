@@ -661,7 +661,7 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         )[-1] / step_size
 
         # update state, recompute log densities, and return
-        return self.update_log_joint(
+        return self.update_log_densities(
             state.replace(
                 x = unravel_fn(x_flat_new),
                 p_flat = flipped_v_flat,

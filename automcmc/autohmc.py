@@ -16,8 +16,27 @@ class AutoHMCState(autostep.AutoStepState):
     the tempered potential.
     """
 
-    grad_flat: ArrayLike | None = None
-    """Flattened gradient of the tempered potential at location :attr:`x`."""
+    log_prior_grad_flat: ArrayLike | None = None
+    """
+    Flattened gradient of the log-prior density of :attr:`x`. Includes possible
+    log-abs-det-jac values associated with transformations to unconstrained
+    space.
+    """
+
+    log_lik_grad_flat: ArrayLike | None = None
+    """Flattened gradient of the log-likelihood of :attr:`x`."""
+
+    @property
+    def grad_flat(self) -> jax.Array:
+        """
+        Flattened gradient of the tempered potential at location :attr:`x` and
+        inverse temperature :attr:`inv_temp`.
+        """
+        # can reuse the same function which is naturally vectorized
+        return tempering.tempered_potential_from_logprior_and_loglik(
+            self.log_prior_grad_flat, self.log_lik_grad_flat, self.inv_temp
+        )
+
 
 ##############################################################################
 # leapfrog (velocity Verlet) integrator
@@ -105,6 +124,7 @@ class AutoHMC(autostep.AutoStep):
             forward_mode_ad=False,
             **kwargs
         ):
+        assert n_leapfrog_steps > 0
         super().__init__(*args, **kwargs)
         self.n_leapfrog_steps = n_leapfrog_steps
         self.forward_mode_ad = forward_mode_ad
@@ -113,14 +133,14 @@ class AutoHMC(autostep.AutoStep):
 
     # compute kinetic energy
     # autoHMC works in "momentum" convention -- i.e., p_flat ~ N(0,M) -- as
-    # opposed to the "velocity" convention used by autoRWMH.
+    # opposed to the "velocity" convention used by e.g. autoRWMH.
     # This is to minimize the number of matrix operations per leapfrog step.
     def kinetic_energy_fn(self, state):
         prec_p_flat = precondition_momentum(state)
         return 0.5*jnp.dot(prec_p_flat, state.p_flat)
 
 
-    def update_log_densities_skip_momentum(
+    def update_log_prior_log_lik(
             self,
             state: AutoHMCState,
         ) -> AutoHMCState:
@@ -131,8 +151,8 @@ class AutoHMC(autostep.AutoStep):
         :param state: Current state.
         :return: Updated state.
         """
-        # get logprior, loglik and tempered potential, along with their
-        # corresponding gradients in pytree form
+        # get logprior and loglik along with their corresponding gradients in
+        # pytree form
         (
             (log_prior, log_lik),
             (tree_grad_log_prior, tree_grad_log_lik)
@@ -141,22 +161,18 @@ class AutoHMC(autostep.AutoStep):
             jac_fn=jax.jacfwd if self.forward_mode_ad else jax.jacrev
         )(state.x)
 
-        # build tempered versions (need to flatten gradients first)
-        temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            log_prior, log_lik, state.inv_temp
-        )
-        grad_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            jax.flatten_util.ravel_pytree(tree_grad_log_prior)[0],
-            jax.flatten_util.ravel_pytree(tree_grad_log_lik)[0],
-            state.inv_temp
-        )
+        # flatten gradients
+        log_prior_grad_flat = jax.flatten_util.ravel_pytree(
+            tree_grad_log_prior
+        )[0]
+        log_lik_grad_flat = jax.flatten_util.ravel_pytree(tree_grad_log_lik)[0]
 
         # replace state with updated values and return
         return state.replace(
             log_prior = log_prior,
             log_lik = log_lik,
-            tempered_potential = temp_pot,
-            grad_flat = grad_temp_pot
+            log_prior_grad_flat = log_prior_grad_flat,
+            log_lik_grad_flat = log_lik_grad_flat
         )
 
 
@@ -182,7 +198,7 @@ class AutoHMC(autostep.AutoStep):
         # inner loop function for full position and velocity updates
         def integrator_scan_body_fn(state, _):
             # update position and then gradient
-            state = self.update_log_densities_skip_momentum(
+            state = self.update_log_prior_log_lik(
                 position_step(state, step_size)
             )
 
@@ -204,7 +220,7 @@ class AutoHMC(autostep.AutoStep):
         )[0]
 
         # final full position step with gradient update
-        state = self.update_log_densities_skip_momentum(
+        state = self.update_log_prior_log_lik(
             position_step(state, step_size)
         )
 
@@ -212,7 +228,7 @@ class AutoHMC(autostep.AutoStep):
         state = velocity_step(state, 0.5*step_size)
 
         # momentum flip, kinetic energy update, and return
-        return self.update_log_joint_only_momentum(
+        return self.update_kinetic_energy(
             state.replace(p_flat = -state.p_flat)
         )
 

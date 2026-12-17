@@ -107,7 +107,7 @@ class TestInvariance(unittest.TestCase):
 
                         for _ in range(32):
                             # randomize
-                            s = kernel.update_log_joint(kernel.refresh_aux_vars(s))
+                            s = kernel.update_log_densities(kernel.refresh_aux_vars(s))
 
                             # apply involution
                             s_one = kernel.involution(step_size, s)
@@ -116,7 +116,7 @@ class TestInvariance(unittest.TestCase):
                             self.assertTrue(
                                 p_compare_mappings(
                                     s_one,
-                                    kernel.update_log_joint(s_one)
+                                    kernel.update_log_densities(s_one)
                                 )
                             )
 
@@ -225,11 +225,14 @@ class TestInvariance(unittest.TestCase):
                         )
                         mcmc.run(mcmc_key, init_params=init_val)
 
-                        # reset the kernel state to the init val sampled from the target
-                        # need to update log joint buffers too
+                        # for loop sampling, adaptation must be off
+                        kernel.adapt_rounds = 0
+
+                        # reset the kernel state to the init val sampled from
+                        # the target. need to update log joint buffers too
                         in_axes = automcmc.in_axes_builder(mcmc.last_state)
                         kernel_state = jax.vmap(
-                            kernel.update_log_joint,
+                            kernel.update_log_prior_log_lik,
                             in_axes=(in_axes,),
                             out_axes=in_axes
                         )(mcmc.last_state.replace(x=init_val))

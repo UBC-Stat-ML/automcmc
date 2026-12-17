@@ -50,7 +50,7 @@ class TestAutoPCN(unittest.TestCase):
                 )
 
                 # recompute kinetic energy and log joint buffers
-                init_state = kernel.update_log_joint_only_momentum(
+                init_state = kernel.update_kinetic_energy(
                     kernel.refresh_aux_vars(init_state)
                 )
 
@@ -58,7 +58,7 @@ class TestAutoPCN(unittest.TestCase):
             self.assertTrue(
                 testutils.compare_mappings(
                     init_state,
-                    kernel.update_log_joint(init_state)
+                    kernel.update_log_densities(init_state)
                 )
             )
 

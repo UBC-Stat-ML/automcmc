@@ -71,7 +71,7 @@ class TestSelectors(unittest.TestCase):
             state = mcmc.last_state
 
             # check n iters are bounded
-            state = kernel.update_log_joint(state) # should be ok but just in case
+            state = kernel.update_log_densities(state) # should be ok but just in case
             exponent = kernel.auto_step_size(state)[-1]
             self.assertLessEqual(jnp.abs(exponent), max_n_iter)
 
