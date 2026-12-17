@@ -210,25 +210,21 @@ class TestConstrained(unittest.TestCase):
                     )
 
     def test_constrained_invariance(self):
-        # If x ~ Unif(B(0,1)), then y=x_1^2 ~ Beta(1/2, (d-1)/2)
-        # for dist of x_1, see https://math.stackexchange.com/a/3572898/612568
+        # If x ~ Unif(B(0,1)), then y=x_i^2 ~ Beta(1/2, (d-1)/2)
+        # for dist of x_i, see https://math.stackexchange.com/a/3572898/612568
         # which after change of variable clearly gives the above
         n_dim = 16
         n_sim = 128
         cdf = partial(stats.beta.cdf, a=0.5, b=0.5*(n_dim-1))
         rng_key = jax.random.key(76)
+
+        # sample from the target distribution using isotropic normals
         zs_key, mcmc_key = jax.random.split(rng_key)
         zs = jax.random.normal(zs_key, (n_sim, n_dim))
         xs = (zs.T / jnp.linalg.norm(zs, axis=-1)).T
-        # ys = jnp.square(xs[:,0])
-        # stats.ks_1samp(ys, cdf).pvalue
-        # pdf = partial(stats.beta.pdf, a=0.5, b=0.5*(n_dim-1))
-        # y_grid = np.linspace(0,1,100)
-        # y_pdf = pdf(y_grid)
-        # fig, ax = plt.subplots()
-        # ax.hist(ys,density=True)
-        # ax.plot(y_grid, y_pdf)
-        # fig.savefig('temp.pdf'); plt.close()
+
+        # calibrate
+        ks_stat_threshold=1.5*stats.ks_1samp(np.square(xs),cdf).statistic.max()
 
         # fixed mcmc params
         n_warm, n_keep = utils.split_n_rounds(10)
@@ -261,10 +257,14 @@ class TestConstrained(unittest.TestCase):
             )
             mcmc.run(mcmc_key, init_params=xs) # init at samples from the target
             samples = mcmc.get_samples(True)
-            ys_mcmc = jnp.square(samples[:,-1,0]) # every chain, last step, first coord
-            p_value = stats.ks_1samp(ys_mcmc, cdf).pvalue
-            print(f"p_value={p_value}")
-            self.assertGreater(p_value, 0.01)
+
+            # check invariance of all the marginals (same dist)
+            ys_mcmc = jnp.square(samples[:,-1]) # every chain, last step, all coords
+            ks_res = stats.ks_1samp(ys_mcmc, cdf)
+            print(f"max(statistic)={ks_res.statistic.max()}")
+            print(f"min(pvalue)={ks_res.pvalue.min()}")
+            print()
+            self.assertLess(ks_res.statistic.max(), ks_stat_threshold)
 
 
     def test_sampling_torus(self):
@@ -449,6 +449,9 @@ class TestConstrained(unittest.TestCase):
                     stats.ks_1samp(traces, stats.norm.cdf).pvalue, 0.01
                 )
 
+    # test jointly sampling different level sets
+    # vectorized sampling of the same level set is done in
+    # test_constrained_invariance
     def test_constrained_vectorized(self):
         ###### Fwd model: spheres in R^d of arbitrary radii #####
         #   F(x) = |x| = [sum_i x_i^2]^{1/2}
@@ -534,6 +537,7 @@ class TestConstrained(unittest.TestCase):
         angles = jnp.arctan2(samples[:,:,0],samples[:,:,1]).flatten()
         hist = jnp.histogram(angles,bins=jnp.linspace(-jnp.pi, jnp.pi, 11))
         self.assertTrue(jnp.allclose(hist[0], angles.size/10, rtol=0.075))
+
 
     def test_mrna(self):
         def prior_potential(x):

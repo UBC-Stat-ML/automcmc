@@ -37,7 +37,7 @@ class AutoRWMH(AutoStep):
             prec_p_flat = precond_state.var_tril_factor * state.p_flat
 
         x_new = unravel_fn(x_flat + step_size * prec_p_flat)
-        return self.update_log_joint(
+        return self.update_log_densities(
             state.replace(x = x_new, p_flat = -state.p_flat)
         )
 

@@ -31,7 +31,7 @@ class TestAutoHMC(unittest.TestCase):
         period = 2 * jnp.pi / omega_tilde
         atol = 32*jnp.finfo(period.dtype).eps
         self.assertAlmostEqual(jnp.modf(period)[0], 0, delta=atol) # integer
-        period_int = int(period)
+        period_int = int(jnp.rint(period))
         self.assertEqual(period_int, 6)
         omega_eff = cathetus(1, 0.5*h)
         A = jnp.hypot(q0, p0 / omega_eff)
@@ -49,7 +49,7 @@ class TestAutoHMC(unittest.TestCase):
         init_params = jnp.array([q0])
         kernel = autohmc.AutoHMC(potential_fn = std_normal_pot)
         state = kernel.init(jax.random.key(2), 0, init_params, (), {})
-        state = kernel.update_log_joint(state.replace(p_flat = jnp.array([p0])))
+        state = kernel.update_log_densities(state.replace(p_flat = jnp.array([p0])))
         for i in range(1,n_steps+1):
             qn = q_exact[i]
             pn = p_exact[i]
@@ -85,7 +85,7 @@ class TestAutoHMC(unittest.TestCase):
                 rng_key, x_key = jax.random.split(state.rng_key)
                 x = jax.random.normal(x_key, init_val.shape) # note: not the target
                 state = state.replace(x = x)
-                state = kernel.update_log_joint(kernel.refresh_aux_vars(state))
+                state = kernel.update_log_densities(kernel.refresh_aux_vars(state))
                 self.assertEqual(
                     state.tempered_potential,
                     testutils.gaussian_potential(x)

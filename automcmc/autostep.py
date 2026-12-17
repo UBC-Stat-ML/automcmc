@@ -141,7 +141,7 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
         # density, and finally check if the latter is finite. Since the
         # position is unchanged after aux var refresh, we may skip recomputing
         # the tempered potential by using the specialized update method
-        state = self.update_log_joint_only_momentum(
+        state = self.update_kinetic_energy(
             self.refresh_aux_vars(state)
         )
 
@@ -229,7 +229,5 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
         # maybe do end-of-round adaptation
         next_state = self.maybe_adapt_after_round(next_state)
 
-        # TODO: IF THE PRECONDITIONER WAS UPDATED THEN THIS IS STALE
-        # Need to update buffers inside the adapt routine.
         return next_state
 

@@ -28,13 +28,13 @@ class RoundStats(NamedTuple):
     are cleared at the end of each round.
     """
 
-    mean_step_size: ArrayLike = 0.0
+    mean_step_size: ArrayLike | None = None
     """Online mean step size for the round."""
 
-    mean_acc_prob: ArrayLike = 0.0
+    mean_acc_prob: ArrayLike | None = None
     """Online mean acceptance probability for the round."""
 
-    rev_rate: ArrayLike = 0.0
+    rev_rate: ArrayLike | None = None
     """Online reversibility rate for the round."""
 
     sample_mean: ArrayLike | None = None
@@ -43,11 +43,12 @@ class RoundStats(NamedTuple):
     sample_var: ArrayLike | None = None
     """Online variance estimate of the flattened sample field."""
 
+
 def make_round_stats(
         prototype_x_flat: ArrayLike,
         sample_var_shape: tuple[int, ...] | None = None,
         preconditioner: Preconditioner | None = None
-    ):
+    ) -> RoundStats:
     """
     Factory for :class:`RoundStats` that uses hints to get the right dtypes
     and shapes.
@@ -59,10 +60,14 @@ def make_round_stats(
             if is_dense(preconditioner)
             else prototype_x_flat.shape
         )
-    return RoundStats()._replace(
+    return RoundStats(
+        mean_step_size = jnp.zeros_like(prototype_x_flat, shape=()),
+        mean_acc_prob = jnp.zeros_like(prototype_x_flat, shape=()),
+        rev_rate = jnp.zeros_like(prototype_x_flat, shape=()),
         sample_mean = jnp.zeros_like(prototype_x_flat),
         sample_var = jnp.zeros_like(prototype_x_flat, shape=sample_var_shape)
     )
+
 
 def empty_round_stats(round_stats):
     return make_round_stats(
@@ -70,11 +75,14 @@ def empty_round_stats(round_stats):
         sample_var_shape=jnp.shape(round_stats.sample_var)
     )
 
+
 def update_online_mean(prev_mean, new_x, np1):
     return prev_mean + (new_x - prev_mean) / np1
 
+
 def self_prod(sample_var, y):
     return y * y if jnp.ndim(sample_var) == 1 else jnp.outer(y, y)
+
 
 # update statistics
 # use the "tracking-error" formula for updating means, based on the identity

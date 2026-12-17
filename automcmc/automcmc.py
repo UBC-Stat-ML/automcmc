@@ -73,20 +73,31 @@ class AutoMCMCState:
     log_lik: ArrayLike | None = None
     """Log-likelihood of :attr:`x`."""
 
-    tempered_potential: ArrayLike | None = None
-    """Negative of the sum of the log-prior and the weighted log-likelihood."""
-
     kinetic_energy: ArrayLike | None = None
     """Negative log-density of :attr:`p_flat`."""
-
-    log_joint: ArrayLike | None = None
-    """Negative of the sum of the tempered potential and kinetic energy."""
 
     inv_temp: ArrayLike | None = None
     """
     Optional inverse temperature parameter to target an annealed version of a
     model's distribution.
     """
+
+    @property
+    def tempered_potential(self) -> jax.Array:
+        """
+        Negative of the sum of the log-prior and the weighted log-likelihood.
+        """
+        return tempering.tempered_potential_from_logprior_and_loglik(
+            self.log_prior, self.log_lik, self.inv_temp
+        )
+
+
+    @property
+    def log_joint(self) -> jax.Array:
+        """Negative of the sum of the tempered potential and kinetic energy."""
+        return -(self.tempered_potential + self.kinetic_energy)
+
+
 
 def in_axes_builder(prototype_state: AutoMCMCState) -> AutoMCMCState:
     """
@@ -226,7 +237,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         initial_state = self.init_extras(initial_state)
 
         # refresh auxiliary variables and compute all the log density stuff
-        fn = lambda s: self.update_log_joint(self.refresh_aux_vars(s))
+        fn = lambda s: self.update_log_densities(self.refresh_aux_vars(s))
         if is_vectorized:
             initial_state = jax.vmap(
                 fn, in_axes = (in_axes_state,), out_axes = in_axes_state
@@ -408,7 +419,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         return log_prior, log_lik
 
 
-    def update_log_joint_only_momentum(
+    def update_kinetic_energy(
             self,
             state: AutoMCMCState,
         ) -> AutoMCMCState:
@@ -419,60 +430,40 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         :param state: Current state.
         :return: Updated state.
         """
-        kinetic_energy = self.kinetic_energy_fn(state)
-        return state.replace(
-            kinetic_energy = kinetic_energy,
-            log_joint = -(state.tempered_potential + kinetic_energy)
-        )
+        return state.replace(kinetic_energy = self.kinetic_energy_fn(state))
 
 
-    def update_log_densities_skip_momentum(
+    def update_log_prior_log_lik(
             self,
             state: AutoMCMCState,
         ) -> AutoMCMCState:
         """
-        Update log densities assuming all but the momentum part of the state
-        changed.
-
-        .. warning:: Since `kinetic_energy` may be uninitialized (`None`), the
-            `log_joint` is not updated here and so becomes stale. Therefore,
-            remember to call :meth:`update_log_joint_only_momentum` afterwards
-            if you require access to this field!
+        Update log prior and log likelihood.
 
         :param state: Current state.
         :return: Updated state.
         """
-        # get logprior, loglik and tempered potential
+        # get logprior and loglik, then apply any postprocessing
         new_log_prior, new_log_lik = self.logprior_and_loglik(state.x)
         new_log_prior, new_log_lik = self.postprocess_logprior_and_loglik(
             state, new_log_prior, new_log_lik
         )
-        new_temp_pot = tempering.tempered_potential_from_logprior_and_loglik(
-            new_log_prior, new_log_lik, state.inv_temp
-        )
 
         # replace state with updated values and return
-        return state.replace(
-            log_prior = new_log_prior,
-            log_lik = new_log_lik,
-            tempered_potential = new_temp_pot,
-        )
+        return state.replace(log_prior = new_log_prior, log_lik = new_log_lik)
 
 
-    def update_log_joint(
+    def update_log_densities(
             self,
             state: AutoMCMCState,
         ) -> AutoMCMCState:
         """
-        Update the log-prior, log-likelihood, tempered potential, kinetic
-        energy, and log-joint.
+        Update the log-prior, log-likelihood, and kinetic energy.
 
         :param state: Current state.
         :return: Updated state.
         """
-        return self.update_log_joint_only_momentum(
-            self.update_log_densities_skip_momentum(state)
-        )
+        return self.update_kinetic_energy(self.update_log_prior_log_lik(state))
 
 
     def is_time_to_adapt(self, counters: statistics.Counters) -> jax.Array:
@@ -488,7 +479,13 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             counters.round_step == last_step # are we at the end of a round?
         )
 
-
+    # TODO: when the preconditioner is adapted, the kinetic energy for a given
+    # p_flat will change! This is not reflected below.
+    # For now this is not a problem because all samplers either
+    #   1) iid refresh p_flat at beginning of a step (almost all), or
+    #   2) dont adapt kinetic energy (deterministic scan slicer)
+    # CORRECT APPROACH: Need to update buffers inside the adapt routine.
+    # For this, pass the full state to that routine, will also look cleaner
     def maybe_adapt_after_round(
             self,
             state: AutoMCMCState,

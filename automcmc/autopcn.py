@@ -132,7 +132,7 @@ class AutoPCN(autostep.AutoStep):
         x_flat_new = m + (L @ x_flat_std_new if dense else L * x_flat_std_new)
 
         # flip sign, update state, recompute log probs, and return
-        return self.update_log_joint(
+        return self.update_log_densities(
             state.replace(
                 x = unravel_fn(x_flat_new),
                 p_flat = v_flat_new,

@@ -74,8 +74,8 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         # involved in calling a full update to the log density buffers, since
         # the currently implemented slicers use the default AutoMCMC no-op
         # kinetic energy function.
-        bwd_state = self.update_log_joint(state.replace(x=x_bwd))
-        fwd_state = self.update_log_joint(state.replace(x=x_fwd))
+        bwd_state = self.update_log_densities(state.replace(x=x_bwd))
+        fwd_state = self.update_log_densities(state.replace(x=x_fwd))
         return bwd_state, fwd_state
 
 
@@ -111,7 +111,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             state, budget = carry
             x_flat, unravel_fn = jax.flatten_util.ravel_pytree(state.x)
             x_new = unravel_fn(x_flat + dx)
-            state = self.update_log_joint(state.replace(x=x_new))
+            state = self.update_log_densities(state.replace(x=x_new))
             return (state, budget-1)
 
         # define increment
@@ -177,7 +177,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             u = jax.random.uniform(draw_key)
             step_new = step_bwd + u*(step_fwd-step_bwd)
             x_new = unravel_fn(x_flat + step_new*p_flat)
-            new_state = self.update_log_joint(
+            new_state = self.update_log_densities(
                 new_state.replace(x = x_new)
             )
             step_bwd = jnp.where(step_new<0, step_new, step_bwd)
@@ -233,7 +233,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         # density, and finally check if the latter is finite. Since the
         # position is unchanged after aux var refresh, we may skip recomputing
         # the tempered potential by using the specialized update method
-        state = self.update_log_joint_only_momentum(
+        state = self.update_kinetic_energy(
             self.refresh_aux_vars(state)
         )
 
