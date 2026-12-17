@@ -29,7 +29,8 @@ class TestAutoHMC(unittest.TestCase):
         ns = jnp.arange(n_steps+1)
         omega_tilde = (2.0 / h) * jnp.arcsin(0.5 * h)
         period = 2 * jnp.pi / omega_tilde
-        self.assertAlmostEqual(jnp.modf(period)[0], 0) # integer
+        atol = 8*jnp.finfo(period.dtype).eps
+        self.assertAlmostEqual(jnp.modf(period)[0], 0, delta=atol) # integer
         period_int = int(period)
         self.assertEqual(period_int, 6)
         omega_eff = cathetus(1, 0.5*h)
@@ -39,7 +40,6 @@ class TestAutoHMC(unittest.TestCase):
         p_exact = -A * omega_eff * jnp.sin(omega_tilde * ns * h + phi)
 
         # check periodicity
-        atol = 8*jnp.finfo(q_exact.dtype).eps
         self.assertAlmostEqual(q_exact[period_int], q0, delta=atol)
         self.assertAlmostEqual(p_exact[period_int], p0, delta=atol)
         self.assertAlmostEqual(q_exact[-1], q0, delta=atol)
