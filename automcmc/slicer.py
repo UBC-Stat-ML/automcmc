@@ -282,7 +282,8 @@ class DeterministicScanSliceSampler(SliceSampler):
     coordinates. Mathematically, this is viewed as putting a uniform
     distribution on the `d` `d`-dimensional one-hot vectors. To update this
     auxiliary variable, we use a deterministic partial refreshment kernel that
-    does a circular shift of the `1` element.
+    does a circular shift of the `1` element. This of course leaves the uniform
+    measure invariant.
 
     Geman, S. & Geman D. (1984). Stochastic Relaxation, Gibbs Distributions,
     and the Bayesian Restoration of Images. *IEEE Transactions on Pattern
