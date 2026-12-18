@@ -213,7 +213,7 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
         return new_state, step_fwd, step_bwd
 
 
-    def sample_single_chain(
+    def sample_along_fixed_direction(
             self,
             state: AutoMCMCState,
             model_args: tuple,
@@ -228,14 +228,6 @@ class SliceSampler(AutoMCMC, metaclass=ABCMeta):
             shrink_key
         ) = jax.random.split(state.rng_key, 5)
         state = state.replace(rng_key = rng_key)
-
-        # refresh auxiliary variables, update the log joint
-        # density, and finally check if the latter is finite. Since the
-        # position is unchanged after aux var refresh, we may skip recomputing
-        # the tempered potential by using the specialized update method
-        state = self.update_kinetic_energy(
-            self.refresh_aux_vars(state)
-        )
 
         # draw a target log height
         # note: y = pi(z)U(0,1) <=> log(y) = logpi(z) - Exp(1)
@@ -290,8 +282,7 @@ class DeterministicScanSliceSampler(SliceSampler):
     coordinates. Mathematically, this is viewed as putting a uniform
     distribution on the `d` `d`-dimensional one-hot vectors. To update this
     auxiliary variable, we use a deterministic partial refreshment kernel that
-    does a circular shift of the `1` element. This of course leaves the uniform
-    measure invariant.
+    does a circular shift of the `1` element.
 
     Geman, S. & Geman D. (1984). Stochastic Relaxation, Gibbs Distributions,
     and the Bayesian Restoration of Images. *IEEE Transactions on Pattern
@@ -319,8 +310,21 @@ class DeterministicScanSliceSampler(SliceSampler):
         return state.replace(p_flat = p_flat)
 
 
-    def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
-        return state.replace(p_flat = jnp.roll(state.p_flat, 1))
+    def sample_single_chain(
+            self,
+            state: AutoMCMCState,
+            model_args: tuple,
+            model_kwargs: dict
+        ) -> AutoMCMCState:
+        # shift the one hot direction to target the next dimension
+        # Note: we don't need to update log joint after this. See docstring of
+        # SliceSampler for a discussion
+        state = state.replace(p_flat = jnp.roll(state.p_flat, 1))
+
+        # sample along new dimension
+        return self.sample_along_fixed_direction(
+            state, model_args, model_kwargs
+        )
 
 
 
@@ -346,3 +350,18 @@ class HitAndRunSliceSampler(SliceSampler):
         L = state.precond_state.var_tril_factor
         p_flat = L @ v_flat if jnp.ndim(L) == 2 else L * v_flat
         return state.replace(rng_key = rng_key, p_flat = p_flat)
+
+
+    def sample_single_chain(
+            self,
+            state: AutoMCMCState,
+            model_args: tuple,
+            model_kwargs: dict
+        ) -> AutoMCMCState:
+        # refresh direction and sample along it
+        # Note: we don't need to update log joint after refreshing. See
+        # docstring of SliceSampler for a discussion
+        return self.sample_along_fixed_direction(
+            self.refresh_aux_vars(state), model_args, model_kwargs
+        )
+

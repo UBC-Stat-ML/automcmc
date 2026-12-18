@@ -1,7 +1,6 @@
 from functools import partial
 
 import jax
-from jax import lax
 from jax import numpy as jnp
 
 from numpyro.handlers import substitute, trace
@@ -24,7 +23,7 @@ def log_prob_site(site):
         guide_shape = jnp.shape(value)
         model_shape = tuple(site["fn"].shape()) # TensorShape from tfp needs casting to tuple
         try:
-            lax.broadcast_shapes(guide_shape, model_shape)
+            jax.lax.broadcast_shapes(guide_shape, model_shape)
         except ValueError:
             raise ValueError(
                 "Model and guide shapes disagree at site: '{}': {} vs {}".format(

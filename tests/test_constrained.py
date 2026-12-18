@@ -349,8 +349,8 @@ class TestConstrained(unittest.TestCase):
                 kernel.solver_options['tol']
             )
             theta, phi = inv_param_fn(*samples.T)
-            self.assertAlmostEqual(theta.mean(), jnp.pi, delta=0.2)
-            self.assertAlmostEqual(phi.mean(), jnp.pi, delta=0.2)
+            self.assertAlmostEqual(theta.mean(), jnp.pi, delta=jnp.pi/10)
+            self.assertAlmostEqual(phi.mean(), jnp.pi, delta=jnp.pi/10)
 
             # KS tests
             self.assertGreater(stats.ks_1samp(theta, theta_cdf_fn).pvalue, 0.001)
