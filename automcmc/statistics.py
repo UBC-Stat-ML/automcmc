@@ -7,7 +7,6 @@ from jax import numpy as jnp
 from automcmc.preconditioning import (
     Preconditioner,
     is_dense,
-    adapt_base_precond_state
 )
 
 class Counters(NamedTuple):
@@ -170,41 +169,3 @@ def record_post_sample_stats(
         sample_var = sample_var
     )
 
-# Update sampler parameters using the adaptation statitics of a round
-# See `adapt` method in AutoStep
-def update_sampler_params_after_round(
-        step_size_selector,
-        base_step_size,
-        base_precond_state,
-        round_stats,
-        counters
-        ):
-    n_samples_in_round = counters.round_step
-
-    # set the average step size of the prev round as the new base step size
-    # use the same smoothing as for the preconditioner
-    new_base_step_size = step_size_selector.adapt_base_step_size(
-        base_step_size, round_stats.mean_step_size, n_samples_in_round
-    )
-
-    # adapt the preconditioner
-    new_base_precond_state = adapt_base_precond_state(
-        base_precond_state, round_stats, n_samples_in_round
-    )
-
-    # # debug
-    # jax.debug.print(
-    #     "End of round {}\nbase_precond_state={}\nround_stats={}\nnew_base_precond_state={}",
-    #     current_round(n_samples_in_round),
-    #     base_precond_state,
-    #     round_stats,
-    #     new_base_precond_state
-    # )
-
-    # reset round step counter, empty the adapt recorder, and return
-    return (
-        new_base_step_size,
-        new_base_precond_state,
-        empty_round_stats(round_stats),
-        counters._replace(round_step = jnp.zeros_like(counters.round_step))
-    )

@@ -400,9 +400,11 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
     def refresh_aux_vars(self, state: AutoMCMCState) -> AutoMCMCState:
         """
         Gibbs update for any auxiliary variables of the sampler that admit
-        i.i.d. sampling, or more generally, Markov updates that leave their
-        distribution invariant. By default, this only updates the possibly
-        randomized preconditioner state.
+        i.i.d. sampling. By default, this only updates the possibly randomized
+        preconditioner state.
+
+        .. note: Markovian updates to auxiliary variables should be part of the
+            sample method, not implemented here.
 
         :param state: Current state.
         :return: State with updated auxiliary variables.
@@ -479,13 +481,58 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             counters.round_step == last_step # are we at the end of a round?
         )
 
-    # TODO: when the preconditioner is adapted, the kinetic energy for a given
-    # p_flat will change! This is not reflected below.
-    # For now this is not a problem because all samplers either
-    #   1) iid refresh p_flat at beginning of a step (almost all), or
-    #   2) dont adapt kinetic energy (deterministic scan slicer)
-    # CORRECT APPROACH: Need to update buffers inside the adapt routine.
-    # For this, pass the full state to that routine, will also look cleaner
+
+    # Update sampler parameters using the adaptation statitics of a round
+    def adapt_after_round(self, state: AutoMCMCState) -> AutoMCMCState:
+        base_step_size = state.base_step_size
+        base_precond_state = state.base_precond_state
+        round_stats = state.round_stats
+        counters = state.counters
+        n_samples_in_round = counters.round_step
+
+        # set the average step size of the prev round as the new base step size
+        # use the same smoothing as for the preconditioner
+        new_base_step_size = self.selector.adapt_base_step_size(
+            base_step_size, round_stats.mean_step_size, n_samples_in_round
+        )
+
+        # adapt the preconditioner
+        new_base_precond_state = preconditioning.adapt_base_precond_state(
+            base_precond_state, round_stats, n_samples_in_round
+        )
+
+        # # debug
+        # jax.debug.print(
+        #     "End of round {}\nbase_precond_state={}\nround_stats={}\nnew_base_precond_state={}",
+        #     current_round(n_samples_in_round),
+        #     base_precond_state,
+        #     round_stats,
+        #     new_base_precond_state
+        # )
+
+        # reset round step counter, empty the adapt recorder
+        state = state.replace(
+            base_step_size = new_base_step_size,
+            base_precond_state = new_base_precond_state,
+            round_stats = statistics.empty_round_stats(round_stats),
+            counters = counters._replace(
+                round_step = jnp.zeros_like(counters.round_step)
+            )
+        )
+
+        # After preconditioner is adapted, the kinetic energy becomes stale. This
+        # is technically a problem because it breaks the contract for
+        # `sample_single_chain`, which commits to keeping things fresh. In practice
+        # though, this is not a problem because all samplers either
+        #   1) iid refresh p_flat at beginning of a step (almost all), or
+        #   2) dont adapt kinetic energy (deterministic scan slicer)
+        # In any case, the cost of "overdoing" it is asymptotically irrelevant
+        # since this is called only once per round
+        # Note: `refresh_aux_vars` is needed to get an updated `precond_state`
+        # from the newly adapted `base_precond_state`
+        return self.update_kinetic_energy(self.refresh_aux_vars(state))
+
+
     def maybe_adapt_after_round(
             self,
             state: AutoMCMCState,
@@ -501,31 +548,12 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         :param force: Should adaptation be forced regardless of round status?
         :return: Possibly updated state.
         """
-        (
-            new_base_step_size,
-            new_base_precond_state,
-            new_round_stats,
-            new_counters
-        ) = jax.lax.cond(
+        return jax.lax.cond(
             # note: fields in `state.counters` are guaranteed to be singletons
             # under vectorized sampling, so this `lax.cond` (lazy eval) is NOT
             # replaced by a `lax.select` (eager eval) in that setting.
             force or self.is_time_to_adapt(state.counters),
-            partial(
-                statistics.update_sampler_params_after_round, self.selector
-            ),
-            utils.identity,
-            state.base_step_size,
-            state.base_precond_state,
-            state.round_stats,
-            state.counters
+            self.adapt_after_round,
+            numpyro.util.identity,
+            state
         )
-        state = state.replace(
-            base_step_size = new_base_step_size,
-            base_precond_state = new_base_precond_state,
-            round_stats = new_round_stats,
-            counters = new_counters
-        )
-
-        return state
-

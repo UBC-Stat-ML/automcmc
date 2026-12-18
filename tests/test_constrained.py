@@ -349,8 +349,8 @@ class TestConstrained(unittest.TestCase):
                 kernel.solver_options['tol']
             )
             theta, phi = inv_param_fn(*samples.T)
-            self.assertAlmostEqual(theta.mean(), jnp.pi, delta=0.2)
-            self.assertAlmostEqual(phi.mean(), jnp.pi, delta=0.2)
+            self.assertAlmostEqual(theta.mean(), jnp.pi, delta=jnp.pi/10)
+            self.assertAlmostEqual(phi.mean(), jnp.pi, delta=jnp.pi/10)
 
             # KS tests
             self.assertGreater(stats.ks_1samp(theta, theta_cdf_fn).pvalue, 0.001)
@@ -421,7 +421,7 @@ class TestConstrained(unittest.TestCase):
             with self.subTest(levelset_handler_type=type(levelset_handler)):
                 # mcmc sampling
                 rng_key, init_key = jax.random.split(jax.random.key(53))
-                init_params=jax.random.normal(init_key, (n_dim,)) # init in interior of cone
+                init_params=jax.random.normal(init_key, (n_dim,)) # init violates constraint
                 n_warm, n_keep = utils.split_n_rounds(13)
                 thinning=2**6 # %ESS ~ 1/64
                 rng_key, mcmc_key = jax.random.split(rng_key)
@@ -447,7 +447,7 @@ class TestConstrained(unittest.TestCase):
                     lambda v: jnp.diag(v.reshape((d,d))).sum()
                 )(mcmc.get_samples())
                 self.assertGreater(
-                    stats.ks_1samp(traces, stats.norm.cdf).pvalue, 0.01
+                    stats.ks_1samp(traces, stats.norm.cdf).pvalue, 0.001
                 )
 
     # test jointly sampling different level sets

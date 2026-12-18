@@ -1,6 +1,7 @@
 from tests import utils as testutils
 
 import unittest
+from functools import partial
 
 import jax
 from jax import random
@@ -19,7 +20,7 @@ class TestTempering(unittest.TestCase):
     TESTED_KERNELS = (
         autorwmh.AutoRWMH,
         autohmc.AutoMALA,
-        autohmc.AutoHMC,
+        partial(autohmc.AutoHMC, n_leapfrog_steps=2), # avoid periodicity issue with Gaussian test,
         slicer.HitAndRunSliceSampler,
         slicer.DeterministicScanSliceSampler
     )
@@ -32,7 +33,7 @@ class TestTempering(unittest.TestCase):
 
 
     def test_tempered_moments(self):
-        n_rounds = 12
+        n_rounds = 13
         atol=0.2
         rtol=0.1
         n_warmup, n_keep = utils.split_n_rounds(n_rounds) # translate rounds to warmup/keep

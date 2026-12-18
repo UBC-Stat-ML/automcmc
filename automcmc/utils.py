@@ -3,16 +3,12 @@ from typing import Callable
 import numpy as np
 
 import jax
-from jax import lax
 from jax import numpy as jnp
 from jax.typing import ArrayLike
 
 ###############################################################################
 # basic utilities
 ###############################################################################
-
-def identity(*args):
-    return args
 
 def pytree_norm(x, *args, **kwargs):
     return jnp.linalg.norm(jax.flatten_util.ravel_pytree(x)[0], *args, **kwargs)
