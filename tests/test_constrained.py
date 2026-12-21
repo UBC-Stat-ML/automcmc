@@ -235,7 +235,7 @@ class TestConstrained(unittest.TestCase):
             selectors.FixedStepSizeSelector(),
             selectors.DeterministicSymmetricSelector(p_hi=0.9),
         ):
-            print(f"sel_type={type(sel)}")
+            print(f"sel={sel}")
 
             # define sampler
             kernel = constrained.AutoConstrainedRWMH(
@@ -313,17 +313,17 @@ class TestConstrained(unittest.TestCase):
         init_params = jnp.ones(3) # init outside level set on purpose
         extra_fields = ('lss.log_abs_det',)
         for sel in (
-            selectors.FixedStepSizeSelector,
-            selectors.DeterministicSymmetricSelector,
+            selectors.FixedStepSizeSelector(),
+            selectors.DeterministicSymmetricSelector(),
         ):
-            print(f"sel_type={sel}")
+            print(f"sel={sel}")
             rng_key, mcmc_key = jax.random.split(rng_key)
             kernel = constrained.AutoConstrainedRWMH(
                 potential_fn=potential_fn,
                 constraint_fn=constraint_fn,
                 solver_options={'mode': mode},
                 init_base_step_size = 0.5, # step used in paper
-                selector = sel()
+                selector = sel
             )
             mcmc = MCMC(
                 kernel,

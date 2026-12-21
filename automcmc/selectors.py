@@ -1,16 +1,13 @@
 from abc import ABC, ABCMeta, abstractmethod
 
 import jax
-from jax import random
-from jax import lax
-import jax.numpy as jnp
+from jax import numpy as jnp
+from jax.typing import ArrayLike
 
-from automcmc import utils
+from automcmc import utils, statistics
 
 DEBUG_EXECUTOR = False
 
-def _draw_log_unif_bounds(rng_key):
-    return lax.sort(random.exponential(rng_key, (2,)) * (-1))
 
 class StepSizeSelector(ABC):
     """
@@ -18,9 +15,8 @@ class StepSizeSelector(ABC):
     at each Markov step.
     """
 
-    # have this default so that the API is unified
     def __init__(self, *args, **kwargs):
-        pass
+        self.step_size_stats_cls = statistics.StepSizeStats
 
 
     def draw_parameters(self, rng_key):
@@ -33,8 +29,13 @@ class StepSizeSelector(ABC):
         """
         return None
 
+
     @staticmethod
-    def adapt_base_step_size(base_step_size, mean_step_size, n_samples_in_round):
+    def adapt_base_step_size_after_round(
+        base_step_size: ArrayLike,
+        step_size_stats: statistics.StepSizeStats,
+        n_samples_in_round: ArrayLike,
+        ) -> jax.Array:
         """
         Criterion for adapting the base step size after a round of sampling.
 
@@ -43,7 +44,8 @@ class StepSizeSelector(ABC):
         :param n_samples_in_round: Length of the round.
         :return: An updated base step size.
         """
-        return mean_step_size
+        return step_size_stats.mean_step_size
+
 
     @abstractmethod
     def gen_executor(self, kernel):
@@ -56,12 +58,13 @@ class StepSizeSelector(ABC):
         pass
 
 
+
 class FixedStepSizeSelector(StepSizeSelector):
     """
     A dummy selector that never adjusts the step size.
     """
     @staticmethod
-    def adapt_base_step_size(base_step_size, mean_step_size, n_samples_in_round):
+    def adapt_base_step_size_after_round(base_step_size, mean_step_size, n_samples_in_round):
         return base_step_size
 
     def gen_executor(self, kernel):
@@ -89,11 +92,13 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
 
     def __init__(
             self,
+            *args,
             max_n_iter=14, # 2**14~1.6e4 => step size changes +/- 4 orders of mag
-            bounds_sampler=_draw_log_unif_bounds
+            **kwargs
         ):
+        super().__init__(*args, **kwargs)
         self.max_n_iter = max_n_iter
-        self.bounds_sampler = bounds_sampler
+
 
     def draw_parameters(self, rng_key):
         """
@@ -102,7 +107,8 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         :param rng_key: Random number generator key.
         :return: Random instance of the parameters used by the selector.
         """
-        return self.bounds_sampler(rng_key)
+        return jax.lax.sort(jax.random.exponential(rng_key, (2,)) * (-1))
+
 
     @staticmethod
     @abstractmethod
@@ -117,6 +123,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         """
         pass
 
+
     @staticmethod
     @abstractmethod
     def should_shrink(parameters, log_diff):
@@ -130,6 +137,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         """
         pass
 
+
     def direction(self, parameters, log_diff):
         """
         Compute direction of movement for the step size exponent.
@@ -142,6 +150,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             1*self.should_grow(parameters, log_diff) -
             1*self.should_shrink(parameters, log_diff)
         )
+
 
     def gen_executor(self, kernel):
         """
@@ -280,6 +289,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         return auto_step_size_fn
 
 
+
 class AsymmetricSelector(AcceptProbBracketingSelector):
     """
     Asymmetric selector.
@@ -292,29 +302,41 @@ class AsymmetricSelector(AcceptProbBracketingSelector):
     @staticmethod
     def should_shrink(bounds, log_diff):
         return jnp.logical_or(
-            jnp.logical_not(lax.is_finite(log_diff)),
+            jnp.logical_not(jnp.isfinite(log_diff)),
             log_diff < bounds[0]
         )
 
-def make_deterministic_bounds_sampler(p_lo, p_hi):
-    assert p_lo < p_hi and 0 < p_lo and p_hi <= 1
-    fixed_bounds = jnp.log(jnp.array([p_lo, p_hi]))
-    return (lambda _: fixed_bounds)
 
-def DeterministicAsymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
-    """
-    Asymmetric selector with fixed deterministic endpoints.
 
-    :param p_lo: Left endpoint in [0,1].
-    :param p_hi: Right endpoint in [0,1].
-    :param *args: Additional arguments for `AsymmetricSelector`.
-    :param **kwargs: Additional keyword arguments for `AsymmetricSelector`.
+class DeterministicSelector(AcceptProbBracketingSelector):
     """
-    return AsymmetricSelector(
+    Asymmetric selector with fixed deterministic endpoints
+    """
+
+    def __init__(
+        self,
         *args,
-        bounds_sampler = make_deterministic_bounds_sampler(p_lo, p_hi),
+        p_lo=0.0001,
+        p_hi=0.9999,
         **kwargs
-    )
+        ):
+        """
+        :param p_lo: Left endpoint in [0,1].
+        :param p_hi: Right endpoint in [0,1].
+        :param *args: Additional arguments for
+            class:`AcceptProbBracketingSelector`.
+        :param **kwargs: Additional keyword arguments for
+            class:`AcceptProbBracketingSelector`.
+        """
+        super().__init__(*args, **kwargs)
+        assert p_lo < p_hi and 0 < p_lo and p_hi <= 1
+        self.fixed_bounds = jnp.log(jnp.array([p_lo, p_hi]))
+
+
+    def draw_parameters(self, rng_key):
+        return self.fixed_bounds
+
+
 
 class SymmetricSelector(AcceptProbBracketingSelector):
     """
@@ -323,29 +345,30 @@ class SymmetricSelector(AcceptProbBracketingSelector):
 
     @staticmethod
     def should_grow(bounds, log_diff):
-        return lax.abs(log_diff) + bounds[1] < 0
+        return jnp.abs(log_diff) + bounds[1] < 0
 
     @staticmethod
     def should_shrink(bounds, log_diff):
         return jnp.logical_or(
-            jnp.logical_not(lax.is_finite(log_diff)),
-            lax.abs(log_diff) + bounds[0] > 0
+            jnp.logical_not(jnp.isfinite(log_diff)),
+            jnp.abs(log_diff) + bounds[0] > 0
         )
 
-def DeterministicSymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
-    """
-    Symmetric selector with fixed deterministic endpoints.
 
-    :param p_lo: Left endpoint in [0,1].
-    :param p_hi: Right endpoint in [0,1].
-    :param *args: Additional arguments for `SymmetricSelector`.
-    :param **kwargs: Additional keyword arguments for `SymmetricSelector`.
-    """
-    return SymmetricSelector(
-        *args,
-        bounds_sampler = make_deterministic_bounds_sampler(p_lo, p_hi),
-        **kwargs
-    )
+
+class DeterministicAsymmetricSelector(
+    DeterministicSelector,
+    AsymmetricSelector
+    ):
+    """Deterministic asymmetric selector"""
+
+
+
+class DeterministicSymmetricSelector(
+    DeterministicSelector,
+    SymmetricSelector
+    ):
+    """Deterministic symmetric selector"""
 
 
 #######################################
@@ -353,10 +376,6 @@ def DeterministicSymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
 #######################################
 
 class MaxEJDSelector(StepSizeSelector):
-
-    # just discard any arguments passed to keep it compatible with others
-    def __init__(self, *args, **kwargs):
-        pass
 
     # TODO: try to simplify this code
     def gen_executor(self, kernel):

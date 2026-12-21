@@ -32,9 +32,9 @@ class TestKernels(unittest.TestCase):
     )
 
     TESTED_SELECTORS = (
-        # selectors.SymmetricSelector(),
-        selectors.DeterministicSymmetricSelector(0.1,0.9),
-        # selectors.MaxEJDSelector(),
+        selectors.SymmetricSelector(),
+        selectors.DeterministicSymmetricSelector(p_hi=0.9),
+        selectors.MaxEJDSelector(),
     )
 
 
@@ -67,13 +67,13 @@ class TestKernels(unittest.TestCase):
 
             with self.subTest(
                 kernel_class=kernel_class,
-                prec_type=type(prec),
-                sel_type=type(sel)
+                prec_type=prec,
+                sel_type=sel
                 ):
                 print(
                     f"\nkernel_class={kernel_class}, "
-                    f"prec_type={type(prec)}, "
-                    f"sel_type={type(sel)}"
+                    f"prec={prec}, "
+                    f"sel={sel}"
                 )
                 rng_key, run_key = random.split(rng_key)
                 kernel = kernel_class(
@@ -127,8 +127,8 @@ class TestKernels(unittest.TestCase):
 
             with self.subTest(
                 kernel_class=kernel_class,
-                prec_type=type(prec),
-                sel_type=type(sel)
+                prec=prec,
+                sel=sel
                 ):
                 print(
                     f"kernel_class={kernel_class}, "

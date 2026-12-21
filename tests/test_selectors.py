@@ -13,11 +13,24 @@ from automcmc import utils
 class TestSelectors(unittest.TestCase):
 
     def test_selectors(self):
+        params = jnp.array([-1.5, -0.5])
+        exp_params = jnp.exp(params)
         asym_sel = selectors.AsymmetricSelector()
         sym_sel = selectors.SymmetricSelector()
-        det_asym_sel = selectors.DeterministicAsymmetricSelector()
-        det_sym_sel = selectors.DeterministicSymmetricSelector()
-        params = jnp.array([-1.5, -0.5])
+        det_asym_sel = selectors.DeterministicAsymmetricSelector(
+            p_lo=exp_params[0], p_hi=exp_params[1]
+        )
+        det_sym_sel = selectors.DeterministicSymmetricSelector(
+            p_lo=exp_params[0], p_hi=exp_params[1]
+        )
+
+        # check deterministic selectors return the given params
+        self.assertTrue(
+            jnp.allclose(det_asym_sel.draw_parameters(None), params)
+        )
+        self.assertTrue(
+            jnp.allclose(det_sym_sel.draw_parameters(None), params)
+        )
 
         # sym and asym should give different decisions here
         log_diff = jnp.float32(0.8)

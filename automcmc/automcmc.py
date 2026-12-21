@@ -166,7 +166,9 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             rng_key = rng_key,
             counters = statistics.Counters(),
             round_stats = statistics.make_round_stats(
-                x_flat, preconditioner = self.preconditioner
+                self.selector.step_size_stats_cls,
+                x_flat,
+                preconditioner = self.preconditioner
             ),
             base_step_size = jnp.array(self.init_base_step_size),
             base_precond_state = preconditioning.init_base_precond_state(
@@ -369,7 +371,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
 
     def get_diagnostics_str(self, state):
         return "avg_ss={:.1e}, rr={:.2f}, ap={:.2f}, lj={: .1e}".format(
-            state.round_stats.mean_step_size,
+            state.round_stats.step_size_stats.mean_step_size,
             state.round_stats.rev_rate,
             state.round_stats.mean_acc_prob,
             state.log_joint
@@ -492,8 +494,8 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
 
         # set the average step size of the prev round as the new base step size
         # use the same smoothing as for the preconditioner
-        new_base_step_size = self.selector.adapt_base_step_size(
-            base_step_size, round_stats.mean_step_size, n_samples_in_round
+        new_base_step_size = self.selector.adapt_base_step_size_after_round(
+            base_step_size, round_stats.step_size_stats, n_samples_in_round
         )
 
         # adapt the preconditioner
