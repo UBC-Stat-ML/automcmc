@@ -470,17 +470,24 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         return self.update_kinetic_energy(self.update_log_prior_log_lik(state))
 
 
+    def is_adapt_round(self, current_round: ArrayLike) -> jax.Array:
+        """
+        Check if we are still in the adaptation rounds. Note that this always
+        returns `False` when `num_warmup=0` is passed during initialization, as
+        `self.adapt_rounds=0` in that case.
+        """
+        return current_round <= self.adapt_rounds
+
+
     def is_time_to_adapt(self, counters: statistics.Counters) -> jax.Array:
         """
-        Check if we should do end-of-round adaptation. Note that this always
-        returns `False` when `num_warmup=0` is passed during initialization,
-        as `self.adapt_rounds=0` in that case.
+        Check if we should do end-of-round adaptation.
         """
-        round = utils.current_round(counters.n_samples)
-        last_step = utils.n_steps_in_round(round)
+        current_round = utils.current_round(counters.n_samples)
+        last_step = utils.n_steps_in_round(current_round)
         return jnp.logical_and(
-            round <= self.adapt_rounds,      # are we still adapting?
-            counters.round_step == last_step # are we at the end of a round?
+            self.is_adapt_round(current_round), # are we still adapting?
+            counters.round_step == last_step    # are we at the end of a round?
         )
 
 
@@ -495,7 +502,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         # set the average step size of the prev round as the new base step size
         # use the same smoothing as for the preconditioner
         new_base_step_size = self.selector.adapt_base_step_size_after_round(
-            base_step_size, round_stats.step_size_stats, n_samples_in_round
+            base_step_size, round_stats.step_size_stats
         )
 
         # adapt the preconditioner

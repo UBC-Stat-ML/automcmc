@@ -55,6 +55,7 @@ class TestInvariance(unittest.TestCase):
         selectors.DeterministicAsymmetricSelector,
         selectors.DeterministicSymmetricSelector,
         selectors.MaxEJDSelector,
+        selectors.DualAveragingSelector
     )
 
     def test_involution(self):
