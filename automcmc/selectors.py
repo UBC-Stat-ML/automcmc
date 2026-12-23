@@ -316,30 +316,12 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             # involution (implies update log joint)
             next_state = kernel.involution(step_size, state)
 
-            # roundtrip involution (no need to update log joint)
-            # this is a no-op if sampler uses an involution that is guaranteed
-            # to succeed
-            roundtrip_state = kernel.maybe_get_roundtrip_state(
-                step_size, next_state
-            )
-
-            # check reversibility of the underlying involution
-            # if it failed, set next log joint diff to -inf
-            reversibility_passed = kernel.reversibility_check(
-                state,
-                next_state,
-                roundtrip_state
-            )
-            next_log_joint_diff = jnp.where(
-                reversibility_passed,
-                # `numerically_safe_diff` is used to avoid corner cases where
-                # the step size is 0 already but, because of floating point
-                # arithmetic, the log joint at this fictituous "next" point is
-                # exactly equal to the next float of `init_log_joint`
-                utils.numerically_safe_diff(
-                    state.log_joint, next_state.log_joint
-                ),
-                -jnp.inf
+            # `numerically_safe_diff` is used to avoid corner cases where
+            # the step size is 0 already but, because of floating point
+            # arithmetic, the log joint at this fictituous "next" point is
+            # exactly equal to the next float of `init_log_joint`
+            next_log_joint_diff = utils.numerically_safe_diff(
+                state.log_joint, next_state.log_joint
             )
 
             # compute new direction of movement for the exponent

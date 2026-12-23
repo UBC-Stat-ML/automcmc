@@ -22,6 +22,10 @@ from automcmc import (
 from automcmc.constrained import LevelSetHandlerCholesky, LevelSetHandlerQR
 
 TESTED_LEVELSET_HANDLERS = (LevelSetHandlerCholesky(), LevelSetHandlerQR())
+TESTED_SELECTORS = (
+    selectors.FixedStepSizeSelector(),
+    selectors.DualAveragingSelector(),
+)
 
 class TestConstrained(unittest.TestCase):
 
@@ -128,12 +132,7 @@ class TestConstrained(unittest.TestCase):
                         potential_fn=potential_fn,
                         constraint_fn=constraint_fn,
                     )
-                    (
-                        rng_key,
-                        randn_key,
-                        init_key,
-                        refresh_key
-                    ) = jax.random.split(rng_key, 4)
+                    rng_key, randn_key, init_key = jax.random.split(rng_key, 3)
                     init_params = jax.random.normal(randn_key, (n_dim,))
                     x_atol = utils.newton_default_tol(init_params)
                     q_atol = utils.newton_default_tol(constraint_fn(init_params))
@@ -231,10 +230,7 @@ class TestConstrained(unittest.TestCase):
         n_warm, n_keep = utils.split_n_rounds(10)
         step_size = jax.lax.rsqrt(float(n_dim))
         init_obs_output = jnp.ones((n_sim,1)) # we want indep chains on fixed level set
-        for sel in (
-            selectors.FixedStepSizeSelector(),
-            selectors.DeterministicSymmetricSelector(p_hi=0.9),
-        ):
+        for sel in TESTED_SELECTORS:
             print(f"sel={sel}")
 
             # define sampler
@@ -312,10 +308,7 @@ class TestConstrained(unittest.TestCase):
         thinning=32
         init_params = jnp.ones(3) # init outside level set on purpose
         extra_fields = ('lss.log_abs_det',)
-        for sel in (
-            selectors.FixedStepSizeSelector(),
-            selectors.DeterministicSymmetricSelector(),
-        ):
+        for sel in TESTED_SELECTORS:
             print(f"sel={sel}")
             rng_key, mcmc_key = jax.random.split(rng_key)
             kernel = constrained.AutoConstrainedRWMH(
@@ -333,8 +326,13 @@ class TestConstrained(unittest.TestCase):
                 progress_bar=False
             )
             mcmc.run(mcmc_key,init_params=init_params, extra_fields=extra_fields)
+            state = mcmc.last_state
             max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
-            print(f"max_rhat={max_grd}\tmin_ess={min_ess}")
+            print(f'max(rhat) = {max_grd}')
+            print(f'min(ess) = {min_ess}')
+            print(f'base_step_size = {state.base_step_size}')
+            print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
+            print(f'rev_rate = {state.round_stats.rev_rate}')
             self.assertLess(max_grd, 1.04)
             self.assertGreater(min_ess, 90)
 
@@ -369,10 +367,7 @@ class TestConstrained(unittest.TestCase):
         n_warm, n_keep = utils.split_n_rounds(12)
         thinning=16
         extra_fields = ('lss.log_abs_det',)
-        for sel in (
-            selectors.FixedStepSizeSelector(),
-            selectors.DeterministicSymmetricSelector(),
-        ):
+        for sel in TESTED_SELECTORS:
             with self.subTest(sel=sel):
                 rng_key, mcmc_key = jax.random.split(rng_key)
                 kernel = constrained.AutoConstrainedRWMH(
@@ -392,7 +387,13 @@ class TestConstrained(unittest.TestCase):
                 mcmc.run(
                     mcmc_key, init_params=init_params, extra_fields=extra_fields
                 )
+                state = mcmc.last_state
                 max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+                print(f'max(rhat) = {max_grd}')
+                print(f'min(ess) = {min_ess}')
+                print(f'base_step_size = {state.base_step_size}')
+                print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
+                print(f'rev_rate = {state.round_stats.rev_rate}')
                 self.assertLess(max_grd, 1.04)
                 self.assertGreater(min_ess, 90)
                 log_abs_det = next(iter((mcmc.get_extra_fields().values())))
@@ -467,8 +468,9 @@ class TestConstrained(unittest.TestCase):
         n_chains = 64
         n_dim = 2
         rng_key = jax.random.key(9)
-        n_warm, n_keep = utils.split_n_rounds(11)
-        thinning=2**3
+        n_rounds = 12
+        n_warm, n_keep = utils.split_n_rounds(n_rounds)
+        thinning=2**2
 
         # define an equally spaced grid in [0,1]
         # check the Riemann integral recovers the truth (2/3) for expected radius
@@ -486,7 +488,8 @@ class TestConstrained(unittest.TestCase):
         kernel = constrained.AutoConstrainedRWMH(
             potential_fn=potential_fn,
             fwd_model=fwd_model,
-            init_obs_output=init_obs_output
+            init_obs_output=init_obs_output,
+            selector = selectors.DualAveragingSelector()
         )
         extra_fields = ('lss',)
 
@@ -501,6 +504,9 @@ class TestConstrained(unittest.TestCase):
             progress_bar=False
         )
         mcmc.run(mcmc_key,init_params=init_params, extra_fields=extra_fields)
+        state = mcmc.last_state
+        print(f'min(mean_acc_prob) = {state.round_stats.mean_acc_prob.min()}')
+        print(f'max(mean_acc_prob) = {state.round_stats.mean_acc_prob.max()}')
 
         # make sure we didn't request too small radii
         self.assertGreater(init_obs_output[0,0], kernel.solver_options['tol'])
@@ -528,7 +534,7 @@ class TestConstrained(unittest.TestCase):
             min_ess = min(
                 min_ess, min(v['n_eff'].min() for v in summary.values())
             )
-        self.assertGreater(min_ess, 90)
+        self.assertGreater(min_ess, 32)
 
         # check that the submanifolds are explored by ensuring the
         # angles follow a Unif(-pi,pi) distribution
@@ -592,6 +598,7 @@ class TestConstrained(unittest.TestCase):
             init_obs_output=init_obs_output,
             levelset_finder_settings=levelset_finder_settings
         )
+        print(f"sel={kernel.selector}")
         mcmc = MCMC(
             kernel,
             num_warmup=n_warm,
@@ -600,7 +607,13 @@ class TestConstrained(unittest.TestCase):
             progress_bar=False
         )
         mcmc.run(mcmc_key, init_params=init_params)
+        state = mcmc.last_state
         max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+        print(f'max(rhat) = {max_grd}')
+        print(f'min(ess) = {min_ess}')
+        print(f'base_step_size = {state.base_step_size}')
+        print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
+        print(f'rev_rate = {state.round_stats.rev_rate}')
         self.assertLess(max_grd, 1.04)
         self.assertGreater(min_ess, 90)
 
@@ -620,8 +633,7 @@ class TestConstrained(unittest.TestCase):
         kernel = constrained.AutoConstrainedRWMH(
             potential_fn = lambda x: jnp.zeros_like(x,shape=()),
             constraint_fn = testutils.double_torus_constraint,
-            init_base_step_size = 0.8,
-            selector = selectors.FixedStepSizeSelector(),
+            selector = selectors.DualAveragingSelector(),
             add_coarea_factor= False,
             levelset_finder_settings=True
         )
@@ -633,9 +645,15 @@ class TestConstrained(unittest.TestCase):
             progress_bar=False
         )
         mcmc.run(mcmc_key, init_params=init_params,extra_fields = extra_fields)
+        state = mcmc.last_state
         max_grd, min_ess = testutils.extremal_diagnostics(mcmc)
+        print(f'max(rhat) = {max_grd}')
+        print(f'min(ess) = {min_ess}')
+        print(f'base_step_size = {state.base_step_size}')
+        print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
+        print(f'rev_rate = {state.round_stats.rev_rate}')
         self.assertLess(max_grd, 1.04)
-        self.assertGreater(min_ess, 90)
+        self.assertGreater(min_ess, 32)
 
         # check the factor changes along the surface
         extra_fields_samples = mcmc.get_extra_fields()

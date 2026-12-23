@@ -37,9 +37,10 @@ class LevelSetState(NamedTuple):
     """
     x_base: jax.Array
     obs_output: jax.Array
-    is_satisfied: ArrayLike
+    is_satisfied: jax.Array
     log_abs_det: jax.Array
     mat: jax.Array
+
 
 
 class LevelSetHandler(metaclass=ABCMeta):
@@ -56,6 +57,7 @@ class LevelSetHandler(metaclass=ABCMeta):
         assert m < n
         return J, is_satisfied
 
+
     @abstractmethod
     def make_levelset_state(
         self,
@@ -64,7 +66,7 @@ class LevelSetHandler(metaclass=ABCMeta):
         x_base: ArrayLike,
         tol: ArrayLike,
         check_rank: bool = False
-    ) -> LevelSetState | tuple:
+    ) -> LevelSetState | tuple[LevelSetState, bool]:
         """
         Build :class:`LevelSetState` from a forward model function and an
         observed output.
@@ -80,6 +82,7 @@ class LevelSetHandler(metaclass=ABCMeta):
             Jacobian is full rank.
         """
         pass
+
 
     @staticmethod
     @abstractmethod
@@ -98,6 +101,7 @@ class LevelSetHandler(metaclass=ABCMeta):
         :return: normal component of `v`.
         """
         pass
+
 
     # project onto normal (N) and tangent (T) spaces
     # same as cost of just doing the normal part
@@ -141,7 +145,7 @@ class LevelSetHandlerCholesky(LevelSetHandler):
             x_base: ArrayLike,
             tol: ArrayLike,
             check_rank: bool = False
-        ) -> LevelSetState:
+        ) -> LevelSetState | tuple[LevelSetState, bool]:
         J, is_satisfied = self.get_jacobian_and_check_output(
             fwd_model, obs_output, x_base, tol
         )
@@ -154,6 +158,7 @@ class LevelSetHandlerCholesky(LevelSetHandler):
             return lss, utils.matrix_rank(chol, tol) == chol.shape[-1]
         else:
             return lss
+
 
     # project onto normal (N) space
     #   P[N]v = J^T(JJ^T)^{-1}Jv
@@ -181,6 +186,7 @@ class LevelSetHandlerCholesky(LevelSetHandler):
         return f_vjp(w)[0]
 
 
+
 class LevelSetHandlerQR(LevelSetHandler):
     """
     Handles the projection onto the normal space using the QR decomposition
@@ -201,7 +207,7 @@ class LevelSetHandlerQR(LevelSetHandler):
             x_base: ArrayLike,
             tol: ArrayLike,
             check_rank: bool = False
-        ) -> LevelSetState:
+        ) -> LevelSetState | tuple[LevelSetState, bool]:
         J, is_satisfied = self.get_jacobian_and_check_output(
             fwd_model, obs_output, x_base, tol
         )
@@ -241,6 +247,7 @@ class AutoConstrainedState(autostep.AutoStepState):
 
     lss: LevelSetState | None = None
     """An instance of :class:`LevelSetState`."""
+
 
 
 class AutoConstrainedRWMH(autostep.AutoStep):
@@ -573,22 +580,12 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         )
 
 
-    # need to actually build the roundtrip state because involution is not
-    # guaranteed to succeed
-    def maybe_get_roundtrip_state(
-            self,
-            step_size: ArrayLike,
-            next_state: AutoConstrainedState
-        ) -> AutoConstrainedState:
-        return self.involution(step_size, next_state)
-
-
     def reversibility_check(
             self,
             initial_state: AutoConstrainedState,
             proposed_state: AutoConstrainedState,
             roundtrip_state: AutoConstrainedState
-        ) -> bool:
+        ) -> jax.Array:
         # check proposed state is feasible
         passed = proposed_state.lss.is_satisfied
         DEBUG_CONSTRAINED_SAMPLING and jax.debug.print(
@@ -631,15 +628,17 @@ class AutoConstrainedRWMH(autostep.AutoStep):
         return passed
 
 
+    # pre-involutive transformation
     # Both position and velocity are affected by this transform
     #   - position is updated by moving along velocity and projecting
     #   - velocity is updated by projecting the displacement vector and then
     #     flipping the sign
-    def involution(
+    def pre_involution(
             self,
             step_size: ArrayLike,
             state: AutoConstrainedState
         ) -> AutoConstrainedState:
+
         # move outside the level set: x <- x+s*v
         x_flat, unravel_fn = flatten_util.ravel_pytree(state.x)
         v_flat = state.p_flat
@@ -660,11 +659,38 @@ class AutoConstrainedRWMH(autostep.AutoStep):
             x_flat - x_flat_new
         )[-1] / step_size
 
-        # update state, recompute log densities, and return
+        # build next state and return
+        return state.replace(
+            x = unravel_fn(x_flat_new), p_flat = flipped_v_flat, lss = lss
+        )
+
+
+    # make an involutive transformation using a pre-involution and a
+    # reversibility check
+    def involution(
+            self,
+            step_size: ArrayLike,
+            state: AutoConstrainedState
+        ) -> AutoConstrainedState:
+
+        # apply pre-involution to get a proposed state
+        next_state = self.pre_involution(step_size, state)
+
+        # check reversibility of the involution
+        reversibility_passed = self.reversibility_check(
+            state,
+            next_state,
+            self.pre_involution(step_size, next_state) # roundtrip state
+        )
+
+        # if reversibility failed, set `lss.is_satisfied=false` so that
+        # `postprocess_logprior_and_loglik` makes loglik=-inf
+        is_satisfied = jnp.logical_and(
+            next_state.lss.is_satisfied, reversibility_passed
+        )
         return self.update_log_densities(
-            state.replace(
-                x = unravel_fn(x_flat_new),
-                p_flat = flipped_v_flat,
-                lss = lss
+            next_state.replace(
+                lss = next_state.lss._replace(is_satisfied=is_satisfied)
             )
         )
+

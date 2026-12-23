@@ -65,18 +65,15 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
             all fresh buffers. Likewise, implementations must enforce that all
             buffers are fresh after a call to this function.
 
+        .. important:: If the deterministic transformation is actually a
+            *pre-involution* that requires a reversibility check, the output
+            state should have `-Inf` log likelihood when this check fails.
+
         :param step_size: Step size to use in the involutive transformation.
         :param state: Current state.
         :return: Updated state.
         """
         pass
-
-
-    # all but the constrained sampler use involutions that are guaranteed to
-    # succeed, so we don't need to build the roundtrip state to check if it
-    # matches the initial state
-    def maybe_get_roundtrip_state(self, step_size, next_state):
-        return None
 
 
     def auto_step_size(self, state):
@@ -88,25 +85,6 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
         :return: A step size.
         """
         return self._auto_step_size_fn(state)
-
-
-    def reversibility_check(
-            self,
-            initial_state: AutoMCMCState,
-            proposed_state: AutoMCMCState,
-            roundtrip_state: Optional[AutoMCMCState]
-        ) -> bool:
-        """
-        Reversibility check for the underlying involution. By default it is
-        assumed that this is always true, but some samplers may override this
-        to implement pseudo-involutions that require this check.
-
-        :param initial_state: Initial sampler state.
-        :param proposed_state: Proposed state.
-        :param roundtrip_state: Roundtrip state.
-        :return bool: True if reversibility check passed.
-        """
-        return True
 
 
     def next_state_accepted(self, init_state, proposed_state):
