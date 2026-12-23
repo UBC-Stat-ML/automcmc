@@ -28,7 +28,7 @@ jobs:
           python -m pip install coverage . --group test
       - name: Run tests
         run: |
-          python -W error -m coverage run -m unittest -v -f
+          PYTHONUNBUFFERED=1 python -W error -m coverage run -m unittest -fv
           python -m coverage xml
       - name: Upload coverage
         uses: codecov/codecov-action@v7
