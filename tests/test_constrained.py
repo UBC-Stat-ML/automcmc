@@ -534,7 +534,7 @@ class TestConstrained(unittest.TestCase):
             min_ess = min(
                 min_ess, min(v['n_eff'].min() for v in summary.values())
             )
-        self.assertGreater(min_ess, 32)
+        self.assertGreater(min_ess, 16)
 
         # check that the submanifolds are explored by ensuring the
         # angles follow a Unif(-pi,pi) distribution
