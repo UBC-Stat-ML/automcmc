@@ -138,9 +138,9 @@ class DualAveragingSelector(StepSizeSelector):
         long_run_val = step_size_stats.long_run_val
 
         # If this is the first step of a new round, the base_step_size was just
-        # set to be equal to the average step size of the previous round. We
-        # use this as the long_run_val for the (log-)step size for the rest of
-        # this new round.
+        # set at the end of the prev step (last step of prev round) to be equal
+        # to the average step size of the previous round. We use this as the
+        # long_run_val for the (log-)step size for the rest of this new round.
         long_run_val = jnp.where(
             t == 1, jnp.log(state.base_step_size), long_run_val
         )

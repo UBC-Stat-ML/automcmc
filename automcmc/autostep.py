@@ -212,10 +212,6 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
         next_state = next_state.replace(counters = proposed_state.counters)
 
         # collect statistics
-        # need to set `is_warmup` before the counters are updated
-        is_adapt_round = self.is_adapt_round(
-            utils.current_round(next_state.counters.n_samples)
-        )
         new_counters, new_stats = statistics.record_post_sample_stats(
             next_state.counters,
             next_state.round_stats,
@@ -230,7 +226,10 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
             counters = new_counters, round_stats = new_stats
         )
 
-        # do any end-of-step adaptation required by the selector
+        # do any end-of-step adaptation required by the setp size selector
+        is_adapt_round = self.is_adapt_round(
+            utils.current_round(next_state.counters.n_samples)
+        )
         next_state = self.selector.adapt_after_step(
             next_state, acc_prob, is_adapt_round
         )

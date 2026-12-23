@@ -111,7 +111,7 @@ class TestSelectors(unittest.TestCase):
 
     def test_dual_avg_selector(self):
         rng_key = jax.random.key(4)
-        n_rounds = 10
+        n_rounds = 3
         init_base_step_size = 3.14
         n_warmup, _ = utils.split_n_rounds(n_rounds)
         model, model_args, model_kwargs = testutils.make_eight_schools()
@@ -167,13 +167,38 @@ class TestSelectors(unittest.TestCase):
             log_prev_round_mean_step_size
         )
 
-        # run 4rd step, still in the 2nd round
+        # do two more steps in round 2
+        for _ in range(2):
+            state = kernel.sample(state, model_args, model_kwargs)
+            self.assertEqual(
+                # long run value is unchanged
+                state.round_stats.step_size_stats.long_run_val,
+                log_prev_round_mean_step_size
+            )
+
+        # do last adaptive step, capture end of round values
         state = kernel.sample(state, model_args, model_kwargs)
-        self.assertEqual(
-            # long run value is unchanged
+        self.assertAlmostEqual(
+            # long run value is reset
             state.round_stats.step_size_stats.long_run_val,
-            log_prev_round_mean_step_size
+            0
         )
+        prev_round_mean_step_size = state.base_step_size
+        log_prev_round_mean_step_size = jnp.log(prev_round_mean_step_size)
+
+        # do a couple of steps that belong to the last (thus non-adaptive) round
+        for _ in range(3):
+            state = kernel.sample(state, model_args, model_kwargs)
+            self.assertAlmostEqual(
+                # the prev average is used as the base step size from now on
+                prev_round_mean_step_size, state.base_step_size
+            )
+            self.assertAlmostEqual(
+                # the dual-avg fields are not updated anymore
+                state.round_stats.step_size_stats.long_run_val,
+                0
+            )
+
 
 
 
