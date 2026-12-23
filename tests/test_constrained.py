@@ -302,7 +302,6 @@ class TestConstrained(unittest.TestCase):
         # mcmc sampling
         # use thinning to approximate independent sampling so KS test
         # assumption is "less broken"
-        mode = "direct"
         potential_fn = lambda x: jnp.zeros_like(x,shape=()) # uniform
         n_warm, n_keep = utils.split_n_rounds(14)
         thinning=32
@@ -314,7 +313,6 @@ class TestConstrained(unittest.TestCase):
             kernel = constrained.AutoConstrainedRWMH(
                 potential_fn=potential_fn,
                 constraint_fn=constraint_fn,
-                solver_options={'mode': mode},
                 init_base_step_size = 0.5, # step used in paper
                 selector = sel
             )
@@ -367,13 +365,15 @@ class TestConstrained(unittest.TestCase):
         n_warm, n_keep = utils.split_n_rounds(12)
         thinning=16
         extra_fields = ('lss.log_abs_det',)
+        xy_cdf = lambda q: (q*jnp.sqrt(1-q*q) + jnp.arcsin(q))/jnp.pi + 0.5 # thx 2 symbolic integration
+        z_cdf = np.square
         for sel in TESTED_SELECTORS:
             with self.subTest(sel=sel):
+                print(f"sel={sel}")
                 rng_key, mcmc_key = jax.random.split(rng_key)
                 kernel = constrained.AutoConstrainedRWMH(
                     potential_fn=testutils.cone_potential,
                     constraint_fn=testutils.cone_constraint,
-                    solver_options={'mode': 'direct'},
                     init_base_step_size = 0.9, # same as in paper
                     selector = sel
                 )
@@ -403,8 +403,6 @@ class TestConstrained(unittest.TestCase):
 
                 # ks tests
                 xs,ys,zs = mcmc.get_samples().T
-                xy_cdf = lambda q: (q*jnp.sqrt(1-q*q) + jnp.arcsin(q))/jnp.pi + 0.5 # thx 2 symbolic integration
-                z_cdf = np.square
                 self.assertGreater(stats.ks_1samp(xs, xy_cdf).pvalue, 0.001)
                 self.assertGreater(stats.ks_1samp(ys, xy_cdf).pvalue, 0.001)
                 self.assertGreater(stats.ks_1samp(zs, z_cdf).pvalue, 0.001)
@@ -420,6 +418,8 @@ class TestConstrained(unittest.TestCase):
 
         for levelset_handler in TESTED_LEVELSET_HANDLERS:
             with self.subTest(levelset_handler_type=type(levelset_handler)):
+                print(f"levelset_handler={levelset_handler}")
+
                 # mcmc sampling
                 rng_key, init_key = jax.random.split(jax.random.key(53))
                 init_params=jax.random.normal(init_key, (n_dim,)) # init violates constraint
@@ -429,7 +429,6 @@ class TestConstrained(unittest.TestCase):
                 kernel = constrained.AutoConstrainedRWMH(
                     potential_fn=potential_fn,
                     constraint_fn=constraint_fn,
-                    solver_options={'mode': 'direct'},
                     init_base_step_size = 0.28, # in paper
                     selector = selectors.FixedStepSizeSelector(),
                     levelset_handler=levelset_handler
