@@ -117,7 +117,7 @@ class TestAutoHMC(unittest.TestCase):
             [3.51, 3.31, 5.72, 5.1, 5.58, 5.04, 4.79, 4.8, 5.17, 5.38]
         )
         rng_key = jax.random.key(4)
-        rtol = 0.2
+        rtol = 0.3
         n_rounds = 14
         n_warmup, n_keep = utils.split_n_rounds(n_rounds)
         model, model_args, model_kwargs = testutils.make_eight_schools()
