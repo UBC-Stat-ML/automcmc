@@ -1,16 +1,15 @@
 from abc import ABC, ABCMeta, abstractmethod
 
 import jax
-from jax import random
-from jax import lax
-import jax.numpy as jnp
+from jax import numpy as jnp
+from jax.typing import ArrayLike
 
-from automcmc import utils
+import numpyro
+
+from automcmc import utils, statistics
 
 DEBUG_EXECUTOR = False
 
-def _draw_log_unif_bounds(rng_key):
-    return lax.sort(random.exponential(rng_key, (2,)) * (-1))
 
 class StepSizeSelector(ABC):
     """
@@ -18,7 +17,12 @@ class StepSizeSelector(ABC):
     at each Markov step.
     """
 
-    # have this default so that the API is unified
+    step_size_stats_cls: type = statistics.StepSizeStats
+    """
+    Type of step size statistics container. By default uses
+    :class:`statistics.StepSizeStats`.
+    """
+
     def __init__(self, *args, **kwargs):
         pass
 
@@ -33,17 +37,31 @@ class StepSizeSelector(ABC):
         """
         return None
 
-    @staticmethod
-    def adapt_base_step_size(base_step_size, mean_step_size, n_samples_in_round):
+
+    def adapt_after_step(self, state, acc_prob, is_adapt_round):
         """
-        Criterion for adapting the base step size after a round of sampling.
+        An entry point to allow for per-step adaptation. Only non-trivially
+        implemented in :class:`DualAveragingSelector`.
+        """
+        return state
+
+
+    def adapt_base_step_size_after_round(
+            self,
+            base_step_size: ArrayLike,
+            step_size_stats: statistics.StepSizeStats,
+        ) -> jax.Array:
+        """
+        Criterion for adapting the base step size after a round of sampling. By
+        default it returns the average step size used in the round. Specific
+        selectors can override this behavior.
 
         :param base_step_size: Previous base step size.
         :param mean_step_size: Average step size used in the round.
-        :param n_samples_in_round: Length of the round.
         :return: An updated base step size.
         """
-        return mean_step_size
+        return step_size_stats.mean_step_size
+
 
     @abstractmethod
     def gen_executor(self, kernel):
@@ -56,19 +74,137 @@ class StepSizeSelector(ABC):
         pass
 
 
+
+def dummy_executor(state):
+    """No-op executor"""
+    return state, 0
+
+
 class FixedStepSizeSelector(StepSizeSelector):
     """
     A dummy selector that never adjusts the step size.
     """
-    @staticmethod
-    def adapt_base_step_size(base_step_size, mean_step_size, n_samples_in_round):
+
+    def adapt_base_step_size_after_round(
+            self,
+            base_step_size: ArrayLike,
+            step_size_stats: statistics.StepSizeStats,
+        ) -> jax.Array:
         return base_step_size
 
-    def gen_executor(self, kernel):
-        def auto_step_size_fn(state):
-            return state, 0
 
-        return auto_step_size_fn
+    def gen_executor(self, kernel):
+        return dummy_executor
+
+
+#######################################
+# Dual averaging step size adaptation
+# TODO: we could implement a version of "find_reasonable_step_size" simply
+# by calling here an acceptance prob bracketing scheme, and returning that
+# as the calibrated base_step_size
+#######################################
+
+class DualAveragingSelector(StepSizeSelector):
+    """
+    Adapts the step size using the dual averaging algorithm with the default
+    parameters used by Stan.
+    """
+
+    step_size_stats_cls: type = statistics.DualAveragingStats
+
+    def __init__(
+            self,
+            *args,
+            t0 = 10,
+            kappa = 0.75,
+            gamma = 0.05,
+            target_ap = None,
+            **kwargs
+        ):
+        super().__init__(*args, **kwargs)
+        self.t0 = t0
+        self.kappa = kappa
+        self.gamma = gamma
+        self.target_ap = target_ap
+
+
+    def do_adapt_after_step(self, state, acc_prob):
+        # unpack
+        # note that t>=1 because counters are updated before calling this
+        t = state.counters.round_step
+        step_size_stats = state.round_stats.step_size_stats
+        g_avg = step_size_stats.mean_sub_gradient
+        x_avg = step_size_stats.mean_log_step_size
+        long_run_val = step_size_stats.long_run_val
+
+        # If this is the first step of a new round, the base_step_size was just
+        # set at the end of the prev step (last step of prev round) to be equal
+        # to the average step size of the previous round. We use this as the
+        # long_run_val for the (log-)step size for the rest of this new round.
+        long_run_val = jnp.where(
+            t == 1, jnp.log(state.base_step_size), long_run_val
+        )
+
+        # update running average of sub-gradient
+        g = self.target_ap - acc_prob
+        weight_g = jnp.reciprocal(t + self.t0)
+        g_avg = g_avg*(1 - weight_g) + g*weight_g
+
+        # update running average of log step size
+        # intuition: absent a signal (g_avg=0), the log step size should be set
+        # to its long_run_val. The signal corrects the bias of long_run_val wrt
+        # the targeted average acceptance probability
+        x_t = long_run_val - g_avg*(jnp.sqrt(t) / self.gamma)
+        weight_t = t ** (-self.kappa)
+        x_avg = (1 - weight_t) * x_avg + weight_t * x_t
+
+        # return state with updated base_step_size and step size statistics
+        return state.replace(
+            base_step_size = jnp.exp(x_avg),
+            round_stats = state.round_stats._replace(
+                step_size_stats = step_size_stats.replace(
+                    mean_log_step_size = x_avg,
+                    mean_sub_gradient = g_avg,
+                    long_run_val = long_run_val
+                )
+            )
+        )
+
+
+    def adapt_after_step(self, state, acc_prob, is_adapt_round):
+        """
+        Do one iteration of dual averaging adaptation if we are still in the
+        warmup phase.
+
+        .. note: `state` has already gone through `record_post_sample_stats`.
+            In particular, the counters have been updated.
+
+        :param state: the current state.
+        :param acc_prob: the acceptance probability of the step.
+        :param is_adapt_round: is this still an adaptation round?
+        :return: updated state if still adapting.
+        """
+        return jax.lax.cond(
+            is_adapt_round,
+            self.do_adapt_after_step,
+            numpyro.util.identity,
+            state,
+            acc_prob
+        )
+
+
+    def gen_executor(self, kernel):
+        # avoid circular import
+        from automcmc import autohmc
+
+        # NB: keep updated!
+        if isinstance(kernel, autohmc.AutoHMC):
+            self.target_ap = 0.651
+        else:
+            self.target_ap = 0.234
+
+        return dummy_executor
+
 
 
 #######################################
@@ -89,11 +225,13 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
 
     def __init__(
             self,
+            *args,
             max_n_iter=14, # 2**14~1.6e4 => step size changes +/- 4 orders of mag
-            bounds_sampler=_draw_log_unif_bounds
+            **kwargs
         ):
+        super().__init__(*args, **kwargs)
         self.max_n_iter = max_n_iter
-        self.bounds_sampler = bounds_sampler
+
 
     def draw_parameters(self, rng_key):
         """
@@ -102,7 +240,8 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         :param rng_key: Random number generator key.
         :return: Random instance of the parameters used by the selector.
         """
-        return self.bounds_sampler(rng_key)
+        return jax.lax.sort(jax.random.exponential(rng_key, (2,)) * (-1))
+
 
     @staticmethod
     @abstractmethod
@@ -117,6 +256,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         """
         pass
 
+
     @staticmethod
     @abstractmethod
     def should_shrink(parameters, log_diff):
@@ -130,6 +270,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         """
         pass
 
+
     def direction(self, parameters, log_diff):
         """
         Compute direction of movement for the step size exponent.
@@ -142,6 +283,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             1*self.should_grow(parameters, log_diff) -
             1*self.should_shrink(parameters, log_diff)
         )
+
 
     def gen_executor(self, kernel):
         """
@@ -174,30 +316,12 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
             # involution (implies update log joint)
             next_state = kernel.involution(step_size, state)
 
-            # roundtrip involution (no need to update log joint)
-            # this is a no-op if sampler uses an involution that is guaranteed
-            # to succeed
-            roundtrip_state = kernel.maybe_get_roundtrip_state(
-                step_size, next_state
-            )
-
-            # check reversibility of the underlying involution
-            # if it failed, set next log joint diff to -inf
-            reversibility_passed = kernel.reversibility_check(
-                state,
-                next_state,
-                roundtrip_state
-            )
-            next_log_joint_diff = jnp.where(
-                reversibility_passed,
-                # `numerically_safe_diff` is used to avoid corner cases where
-                # the step size is 0 already but, because of floating point
-                # arithmetic, the log joint at this fictituous "next" point is
-                # exactly equal to the next float of `init_log_joint`
-                utils.numerically_safe_diff(
-                    state.log_joint, next_state.log_joint
-                ),
-                -jnp.inf
+            # `numerically_safe_diff` is used to avoid corner cases where
+            # the step size is 0 already but, because of floating point
+            # arithmetic, the log joint at this fictituous "next" point is
+            # exactly equal to the next float of `init_log_joint`
+            next_log_joint_diff = utils.numerically_safe_diff(
+                state.log_joint, next_state.log_joint
             )
 
             # compute new direction of movement for the exponent
@@ -280,6 +404,7 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
         return auto_step_size_fn
 
 
+
 class AsymmetricSelector(AcceptProbBracketingSelector):
     """
     Asymmetric selector.
@@ -292,29 +417,41 @@ class AsymmetricSelector(AcceptProbBracketingSelector):
     @staticmethod
     def should_shrink(bounds, log_diff):
         return jnp.logical_or(
-            jnp.logical_not(lax.is_finite(log_diff)),
+            jnp.logical_not(jnp.isfinite(log_diff)),
             log_diff < bounds[0]
         )
 
-def make_deterministic_bounds_sampler(p_lo, p_hi):
-    assert p_lo < p_hi and 0 < p_lo and p_hi <= 1
-    fixed_bounds = jnp.log(jnp.array([p_lo, p_hi]))
-    return (lambda _: fixed_bounds)
 
-def DeterministicAsymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
-    """
-    Asymmetric selector with fixed deterministic endpoints.
 
-    :param p_lo: Left endpoint in [0,1].
-    :param p_hi: Right endpoint in [0,1].
-    :param *args: Additional arguments for `AsymmetricSelector`.
-    :param **kwargs: Additional keyword arguments for `AsymmetricSelector`.
+class DeterministicSelector(AcceptProbBracketingSelector):
     """
-    return AsymmetricSelector(
+    Asymmetric selector with fixed deterministic endpoints
+    """
+
+    def __init__(
+        self,
         *args,
-        bounds_sampler = make_deterministic_bounds_sampler(p_lo, p_hi),
+        p_lo=0.0001,
+        p_hi=0.9999,
         **kwargs
-    )
+        ):
+        """
+        :param p_lo: Left endpoint in [0,1].
+        :param p_hi: Right endpoint in [0,1].
+        :param *args: Additional arguments for
+            class:`AcceptProbBracketingSelector`.
+        :param **kwargs: Additional keyword arguments for
+            class:`AcceptProbBracketingSelector`.
+        """
+        super().__init__(*args, **kwargs)
+        assert p_lo < p_hi and 0 < p_lo and p_hi <= 1
+        self.fixed_bounds = jnp.log(jnp.array([p_lo, p_hi]))
+
+
+    def draw_parameters(self, rng_key):
+        return self.fixed_bounds
+
+
 
 class SymmetricSelector(AcceptProbBracketingSelector):
     """
@@ -323,29 +460,30 @@ class SymmetricSelector(AcceptProbBracketingSelector):
 
     @staticmethod
     def should_grow(bounds, log_diff):
-        return lax.abs(log_diff) + bounds[1] < 0
+        return jnp.abs(log_diff) + bounds[1] < 0
 
     @staticmethod
     def should_shrink(bounds, log_diff):
         return jnp.logical_or(
-            jnp.logical_not(lax.is_finite(log_diff)),
-            lax.abs(log_diff) + bounds[0] > 0
+            jnp.logical_not(jnp.isfinite(log_diff)),
+            jnp.abs(log_diff) + bounds[0] > 0
         )
 
-def DeterministicSymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
-    """
-    Symmetric selector with fixed deterministic endpoints.
 
-    :param p_lo: Left endpoint in [0,1].
-    :param p_hi: Right endpoint in [0,1].
-    :param *args: Additional arguments for `SymmetricSelector`.
-    :param **kwargs: Additional keyword arguments for `SymmetricSelector`.
-    """
-    return SymmetricSelector(
-        *args,
-        bounds_sampler = make_deterministic_bounds_sampler(p_lo, p_hi),
-        **kwargs
-    )
+
+class DeterministicAsymmetricSelector(
+    DeterministicSelector,
+    AsymmetricSelector
+    ):
+    """Deterministic asymmetric selector"""
+
+
+
+class DeterministicSymmetricSelector(
+    DeterministicSelector,
+    SymmetricSelector
+    ):
+    """Deterministic symmetric selector"""
 
 
 #######################################
@@ -353,10 +491,6 @@ def DeterministicSymmetricSelector(p_lo=0.0001, p_hi=0.9999, *args, **kwargs):
 #######################################
 
 class MaxEJDSelector(StepSizeSelector):
-
-    # just discard any arguments passed to keep it compatible with others
-    def __init__(self, *args, **kwargs):
-        pass
 
     # TODO: try to simplify this code
     def gen_executor(self, kernel):

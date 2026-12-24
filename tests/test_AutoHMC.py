@@ -1,11 +1,16 @@
 from tests import utils as testutils
 
+import time
 import unittest
+from itertools import product
 
 import jax
 from jax import numpy as jnp
 
-from automcmc import autohmc
+import numpyro
+from numpyro.infer import MCMC
+
+from automcmc import autohmc, utils, preconditioning, selectors
 
 def cathetus(c, a):
     return jnp.sqrt((c - a) * (c + a))
@@ -14,6 +19,15 @@ def std_normal_pot(x):
     return 0.5*jnp.square(x).sum()
 
 class TestAutoHMC(unittest.TestCase):
+    TESTED_PRECONDITIONERS = (
+        preconditioning.FixedDiagonalPreconditioner(),
+        preconditioning.FixedDensePreconditioner()
+    )
+
+    TESTED_SELECTORS = (
+        selectors.SymmetricSelector(),
+        selectors.DualAveragingSelector()
+    )
 
     def test_leapfrog_against_exact(self):
         # In 1D, the leapfrog updates for the system
@@ -92,6 +106,73 @@ class TestAutoHMC(unittest.TestCase):
                 )
                 self.assertTrue(jnp.all(state.grad_flat == true_grad(x)))
 
+
+    # test eight schools against values shown here
+    # https://num.pyro.ai/en/stable/getting_started.html
+    def test_numpyro_eight_schools(self):
+        long_run_means = jnp.array(
+            [4.08, 3.96, 6.48, 4.95, 3.65, 4.56, 3.41, 3.58, 6.31, 4.81]
+        )
+        long_run_sds = jnp.array(
+            [3.51, 3.31, 5.72, 5.1, 5.58, 5.04, 4.79, 4.8, 5.17, 5.38]
+        )
+        rng_key = jax.random.key(4)
+        rtol = 0.3
+        n_rounds = 14
+        n_warmup, n_keep = utils.split_n_rounds(n_rounds)
+        model, model_args, model_kwargs = testutils.make_eight_schools()
+        for prec, sel in product(
+            self.TESTED_PRECONDITIONERS,
+            self.TESTED_SELECTORS
+            ):
+            with self.subTest(
+                prec=prec,
+                sel=sel
+                ):
+                print(
+                    f"prec_type={type(prec)}, "
+                    f"sel_type={type(sel)}"
+                )
+                rng_key, run_key = jax.random.split(rng_key)
+                kernel = autohmc.AutoHMC(
+                    model,
+                    n_leapfrog_steps=3,
+                    selector=sel,
+                    preconditioner = prec
+                )
+                mcmc = MCMC(
+                    kernel,
+                    num_warmup=n_warmup,
+                    num_samples=n_keep,
+                    progress_bar=False
+                )
+                t_start = time.perf_counter()
+                mcmc.run(run_key, *model_args, **model_kwargs)
+                mcmc_time = time.perf_counter() - t_start
+                state = mcmc.last_state
+                summary = numpyro.diagnostics.summary(mcmc.get_samples(True))
+                max_grd = max(v["r_hat"].max() for v in summary.values())
+                min_ess = min(v["n_eff"].min() for v in summary.values())
+                print(f'Elapsed (s) = {mcmc_time}')
+                print(f'max(rhat) = {max_grd}')
+                print(f'min(ess) = {min_ess}')
+                print(f'min(ess) / sec = {min_ess/mcmc_time}')
+                print(f'base_step_size = {state.base_step_size}')
+                print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
+                print(f'rev_rate = {state.round_stats.rev_rate}')
+                self.assertLess(max_grd, 1.1)
+                self.assertGreater(min_ess, 16)
+                sample_means = jax.flatten_util.ravel_pytree(
+                    [v["mean"] for v in summary.values()]
+                )[0]
+                sample_stds = jax.flatten_util.ravel_pytree(
+                    [v["std"] for v in summary.values()]
+                )[0]
+                self.assertTrue(
+                    jnp.allclose(sample_means, long_run_means, rtol=rtol),
+                    f"sample_mean={sample_means}\nlong_run_means={long_run_means}"
+                )
+                self.assertTrue(jnp.allclose(sample_stds, long_run_sds, rtol=rtol))
 
 if __name__ == '__main__':
     unittest.main()

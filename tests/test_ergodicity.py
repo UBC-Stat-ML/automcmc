@@ -4,10 +4,11 @@ from itertools import product, filterfalse
 from functools import partial
 import unittest
 
-from jax import lax
+import jax
 from jax import random
 from jax import numpy as jnp
 
+import numpyro
 from numpyro.infer import MCMC
 
 from automcmc import autohmc,autorwmh,slicer
@@ -32,9 +33,9 @@ class TestKernels(unittest.TestCase):
     )
 
     TESTED_SELECTORS = (
-        # selectors.SymmetricSelector(),
-        selectors.DeterministicSymmetricSelector(0.1,0.9),
-        # selectors.MaxEJDSelector(),
+        selectors.SymmetricSelector(),
+        selectors.MaxEJDSelector(),
+        selectors.DualAveragingSelector()
     )
 
 
@@ -67,13 +68,13 @@ class TestKernels(unittest.TestCase):
 
             with self.subTest(
                 kernel_class=kernel_class,
-                prec_type=type(prec),
-                sel_type=type(sel)
+                prec_type=prec,
+                sel_type=sel
                 ):
                 print(
                     f"\nkernel_class={kernel_class}, "
-                    f"prec_type={type(prec)}, "
-                    f"sel_type={type(sel)}"
+                    f"prec={prec}, "
+                    f"sel={sel}"
                 )
                 rng_key, run_key = random.split(rng_key)
                 kernel = kernel_class(
@@ -92,7 +93,10 @@ class TestKernels(unittest.TestCase):
                 self.assertEqual(n_keep, jnp.shape(mcmc.get_samples())[0])
                 var_tril_factor = state.base_precond_state.var_tril_factor
                 self.assertTrue(
-                    jnp.allclose(var_tril_factor, true_sd, atol=tol, rtol=tol),
+                    # NB: these factors are computed from regularized versions
+                    # of the sample variance, so they can differ from the truth
+                    # by a substantially bigger margin than the raw sample_var
+                    jnp.allclose(var_tril_factor, true_sd, rtol=3*tol),
                     msg=f"var_tril_factor={var_tril_factor} but true_sd={true_sd}"
                 )
                 self.assertTrue(
@@ -106,7 +110,7 @@ class TestKernels(unittest.TestCase):
                 )
 
 
-    def test_numpyro_model(self):
+    def test_numpyro_toy_unid(self):
         rng_key = random.key(9)
         tol = 0.1
         n_rounds = 13
@@ -127,8 +131,8 @@ class TestKernels(unittest.TestCase):
 
             with self.subTest(
                 kernel_class=kernel_class,
-                prec_type=type(prec),
-                sel_type=type(sel)
+                prec=prec,
+                sel=sel
                 ):
                 print(
                     f"kernel_class={kernel_class}, "
@@ -168,6 +172,7 @@ class TestKernels(unittest.TestCase):
                 self.assertAlmostEqual(samples["p2"].mean(), 0.71, delta=tol)
                 mean_p_prod = (samples["p1"] * samples["p2"]).mean()
                 self.assertAlmostEqual(mean_p_prod, 0.5, delta=tol)
+
 
 
 if __name__ == '__main__':

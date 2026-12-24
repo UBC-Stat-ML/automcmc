@@ -26,7 +26,9 @@ class TestStatistics(unittest.TestCase):
 
         # test diag case
         counters = statistics.Counters()
-        round_stats = statistics.make_round_stats(jnp.ones(dim), (dim,))
+        round_stats = statistics.make_round_stats(
+            statistics.StepSizeStats, jnp.ones(dim), (dim,)
+        )
         counters, round_stats = jax.lax.scan(
             loop_fn,
             (counters, round_stats),
@@ -50,7 +52,9 @@ class TestStatistics(unittest.TestCase):
 
         # test dense case
         counters = statistics.Counters()
-        round_stats = statistics.make_round_stats(jnp.ones(dim), (dim,dim))
+        round_stats = statistics.make_round_stats(
+            statistics.StepSizeStats, jnp.ones(dim), (dim,dim)
+        )
         counters, round_stats = jax.lax.scan(
             loop_fn,
             (counters, round_stats),
@@ -71,6 +75,8 @@ class TestStatistics(unittest.TestCase):
                 atol=0.001,
             )
         )
+
+
 
 if __name__ == '__main__':
     unittest.main()

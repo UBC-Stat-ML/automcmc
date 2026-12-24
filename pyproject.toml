@@ -16,6 +16,11 @@ dependencies = [
     "tqdm"
 ]
 
+[dependency-groups]
+test = [
+    "scipy",
+]
+
 [project.urls]
 Repository = "https://github.com/UBC-Stat-ML/automcmc.git"
 

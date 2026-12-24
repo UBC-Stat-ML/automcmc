@@ -4,10 +4,20 @@ import jax
 from jax.typing import ArrayLike
 from jax import numpy as jnp
 
+import chex
+
 from automcmc.preconditioning import (
     Preconditioner,
     is_dense,
 )
+
+def update_online_mean(prev_mean, new_x, np1):
+    return prev_mean + (new_x - prev_mean) / np1
+
+
+def self_prod(sample_var, y):
+    return y * y if jnp.ndim(sample_var) == 1 else jnp.outer(y, y)
+
 
 class Counters(NamedTuple):
     """
@@ -21,29 +31,96 @@ class Counters(NamedTuple):
     """Number of steps within the round."""
 
 
+@chex.dataclass(frozen=True)
+class StepSizeStats:
+    """
+    A :class:`chex.dataclass` used for round-based adaptation of step sizes.
+    Its contents are cleared at the end of each round. Selectors can extend
+    this class to support additional functionalities.
+    """
+
+    mean_step_size: ArrayLike
+    """Online mean step size for the round."""
+
+    @classmethod
+    def dict_from_prototype(cls, scalar_prototype):
+        return dict(mean_step_size = jnp.zeros_like(scalar_prototype))
+
+
+    @classmethod
+    def from_prototype(cls, scalar_prototype):
+        return cls(**cls.dict_from_prototype(scalar_prototype))
+
+
+    def update(self, avg_fwd_bwd_step_size, new_round_step):
+        """Update stats after a sampling step."""
+        return self.replace(
+            mean_step_size = update_online_mean(
+                self.mean_step_size, avg_fwd_bwd_step_size, new_round_step
+            )
+        )
+
+
+
+@chex.dataclass(frozen=True)
+class DualAveragingStats(StepSizeStats):
+    """
+    A specialized :class:`StepSizeStats` class used for dual-averaging step
+    size adaptation.
+    """
+
+    mean_log_step_size: ArrayLike
+    """Online mean of the log of the step size for the round."""
+
+    mean_sub_gradient: ArrayLike
+    """Online mean of the sub-gradient."""
+
+    long_run_val: ArrayLike
+    """
+    The value for the log step-size obtained if there was no discrepancy
+    between the target and the running average acceptance probability.
+    """
+
+    @classmethod
+    def dict_from_prototype(cls, scalar_prototype):
+        parent_dict = super(DualAveragingStats, cls).dict_from_prototype(
+            scalar_prototype
+        )
+        return dict(
+            mean_log_step_size = jnp.zeros_like(scalar_prototype),
+            mean_sub_gradient = jnp.zeros_like(scalar_prototype),
+            # this is irrelevant since it is overwritten at the first step of
+            # the first (or next, depending on where we call this) round
+            long_run_val = jnp.zeros_like(scalar_prototype),
+            **parent_dict
+        )
+
+
+
 class RoundStats(NamedTuple):
     """
     A :class:`NamedTuple` used for round-based adaptation. Its contents
     are cleared at the end of each round.
     """
 
-    mean_step_size: ArrayLike | None = None
-    """Online mean step size for the round."""
+    step_size_stats: StepSizeStats
+    """Contains step-size related statistics."""
 
-    mean_acc_prob: ArrayLike | None = None
+    mean_acc_prob: ArrayLike
     """Online mean acceptance probability for the round."""
 
-    rev_rate: ArrayLike | None = None
+    rev_rate: ArrayLike
     """Online reversibility rate for the round."""
 
-    sample_mean: ArrayLike | None = None
+    sample_mean: ArrayLike
     """Online mean of the flattened sample field."""
 
-    sample_var: ArrayLike | None = None
+    sample_var: ArrayLike
     """Online variance estimate of the flattened sample field."""
 
 
 def make_round_stats(
+        step_size_stats_cls: type,
         prototype_x_flat: ArrayLike,
         sample_var_shape: tuple[int, ...] | None = None,
         preconditioner: Preconditioner | None = None
@@ -59,10 +136,11 @@ def make_round_stats(
             if is_dense(preconditioner)
             else prototype_x_flat.shape
         )
+    scalar_prototype = jnp.zeros_like(prototype_x_flat, shape=())
     return RoundStats(
-        mean_step_size = jnp.zeros_like(prototype_x_flat, shape=()),
-        mean_acc_prob = jnp.zeros_like(prototype_x_flat, shape=()),
-        rev_rate = jnp.zeros_like(prototype_x_flat, shape=()),
+        step_size_stats = step_size_stats_cls.from_prototype(scalar_prototype),
+        mean_acc_prob = jnp.zeros_like(scalar_prototype),
+        rev_rate = jnp.zeros_like(scalar_prototype),
         sample_mean = jnp.zeros_like(prototype_x_flat),
         sample_var = jnp.zeros_like(prototype_x_flat, shape=sample_var_shape)
     )
@@ -70,17 +148,10 @@ def make_round_stats(
 
 def empty_round_stats(round_stats):
     return make_round_stats(
+        type(round_stats.step_size_stats),
         round_stats.sample_mean,
         sample_var_shape=jnp.shape(round_stats.sample_var)
     )
-
-
-def update_online_mean(prev_mean, new_x, np1):
-    return prev_mean + (new_x - prev_mean) / np1
-
-
-def self_prod(sample_var, y):
-    return y * y if jnp.ndim(sample_var) == 1 else jnp.outer(y, y)
 
 
 # update statistics
@@ -121,7 +192,7 @@ def record_post_sample_stats(
 
     # safe unpack
     round_step = counters.round_step
-    mean_step_size = round_stats.mean_step_size
+    step_size_stats = round_stats.step_size_stats
     mean_acc_prob = round_stats.mean_acc_prob
     rev_rate = round_stats.rev_rate
     sample_mean = round_stats.sample_mean
@@ -135,9 +206,6 @@ def record_post_sample_stats(
     )
 
     # update online means
-    mean_step_size = update_online_mean(
-        mean_step_size, avg_fwd_bwd_step_size, new_round_step
-    )
     mean_acc_prob = update_online_mean(
         mean_acc_prob, acc_prob, new_round_step
     )
@@ -162,7 +230,9 @@ def record_post_sample_stats(
     )
 
     return counters, RoundStats(
-        mean_step_size = mean_step_size,
+        step_size_stats = step_size_stats.update(
+            avg_fwd_bwd_step_size, new_round_step
+        ),
         mean_acc_prob = mean_acc_prob,
         rev_rate = rev_rate,
         sample_mean = sample_mean,
