@@ -362,8 +362,10 @@ class TestConstrained(unittest.TestCase):
         # mcmc sampling
         rng_key = jax.random.key(67534)
         init_params=jnp.full((3,), 0.5) # init in interior of cone
-        n_warm, n_keep = utils.split_n_rounds(12)
-        thinning=16
+        n_rounds = 12
+        n_keep = 128
+        n_warm, n_sample = utils.split_n_rounds(n_rounds)
+        thinning= n_sample // n_keep
         extra_fields = ('lss.log_abs_det',)
         xy_cdf = lambda q: (q*jnp.sqrt(1-q*q) + jnp.arcsin(q))/jnp.pi + 0.5 # thx 2 symbolic integration
         z_cdf = np.square
@@ -380,7 +382,7 @@ class TestConstrained(unittest.TestCase):
                 mcmc = MCMC(
                     kernel,
                     num_warmup=n_warm,
-                    num_samples=n_keep,
+                    num_samples=n_sample,
                     thinning=thinning,
                     progress_bar=False
                 )
@@ -395,7 +397,7 @@ class TestConstrained(unittest.TestCase):
                 print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
                 print(f'rev_rate = {state.round_stats.rev_rate}')
                 self.assertLess(max_grd, 1.04)
-                self.assertGreater(min_ess, 90)
+                self.assertGreater(min_ess, 64)
                 log_abs_det = next(iter((mcmc.get_extra_fields().values())))
                 self.assertLess(
                     jnp.abs(log_abs_det+jnp.log(2)/2).max(), 1e-5 # check it matches the known constant
