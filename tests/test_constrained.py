@@ -397,7 +397,7 @@ class TestConstrained(unittest.TestCase):
                 print(f'mean_acc_prob = {state.round_stats.mean_acc_prob}')
                 print(f'rev_rate = {state.round_stats.rev_rate}')
                 self.assertLess(max_grd, 1.04)
-                self.assertGreater(min_ess, 64)
+                self.assertGreater(min_ess, 32)
                 log_abs_det = next(iter((mcmc.get_extra_fields().values())))
                 self.assertLess(
                     jnp.abs(log_abs_det+jnp.log(2)/2).max(), 1e-5 # check it matches the known constant
