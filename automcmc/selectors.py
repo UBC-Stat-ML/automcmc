@@ -38,7 +38,7 @@ class StepSizeSelector(ABC):
         return None
 
 
-    def adapt_after_step(self, state, acc_prob, is_adapt_round):
+    def maybe_adapt_after_step(self, state, acc_prob, is_adapt_round):
         """
         An entry point to allow for per-step adaptation. Only non-trivially
         implemented in :class:`DualAveragingSelector`.
@@ -118,17 +118,20 @@ class DualAveragingSelector(StepSizeSelector):
             t0 = 10,
             kappa = 0.75,
             gamma = 0.05,
-            target_ap = None,
             **kwargs
         ):
         super().__init__(*args, **kwargs)
         self.t0 = t0
         self.kappa = kappa
         self.gamma = gamma
-        self.target_ap = target_ap
+
+        # NB: we dont currently support passing the `target_ap` value, and
+        # instead we set it in the `gen_executor` function. See comment there
+        # if aiming to change this.
+        self.target_ap = None
 
 
-    def do_adapt_after_step(self, state, acc_prob):
+    def adapt_after_step(self, state, acc_prob):
         # unpack
         # note that t>=1 because counters are updated before calling this
         t = state.counters.round_step
@@ -171,28 +174,35 @@ class DualAveragingSelector(StepSizeSelector):
         )
 
 
-    def adapt_after_step(self, state, acc_prob, is_adapt_round):
+    def maybe_adapt_after_step(self, state, acc_prob, do_adapt_after_step):
         """
-        Do one iteration of dual averaging adaptation if we are still in the
-        warmup phase.
+        Do one iteration of dual averaging adaptation if requested
 
         .. note: `state` has already gone through `record_post_sample_stats`.
             In particular, the counters have been updated.
 
         :param state: the current state.
         :param acc_prob: the acceptance probability of the step.
-        :param is_adapt_round: is this still an adaptation round?
+        :param do_adapt_after_step: trigger adaptation (`True`) or skip
+            (`False`).
         :return: updated state if still adapting.
         """
         return jax.lax.cond(
-            is_adapt_round,
-            self.do_adapt_after_step,
+            do_adapt_after_step,
+            self.adapt_after_step,
             numpyro.util.identity,
             state,
             acc_prob
         )
 
 
+    # use the `gen_executor` API point to set the target acceptance prob
+    # depending on the type of the sampler
+    # NB: when the same selector object is reused across runs with different
+    # kernels (a situation that arises in our tests but probably not in the
+    # wild), the code below ensures that `target_ap` points to the right value.
+    # However, it prohibits us from accepting a user-given `target_ap`, as it
+    # would be overwritten here.
     def gen_executor(self, kernel):
         # avoid circular import
         from automcmc import autohmc
@@ -216,12 +226,11 @@ class AcceptProbBracketingSelector(StepSizeSelector, metaclass=ABCMeta):
     Class of selectors that adjust the step size by bracketing the acceptance
     probability in a possibly randomized interval (Biron-Lattes et al. 2024,
     Liu et al. 2025)
-
-    :param max_n_iter: Maximum number of step size doubling/halvings.
-    :param bounds_sampler: A function that takes a PRNG key and samples a pair
-        of endpoints used in the step-size selection loop. Defaults to ordered
-        log-uniform random variables.
     """
+
+    max_n_iter: int
+    """Maximum number of step size doubling/halvings."""
+
 
     def __init__(
             self,
