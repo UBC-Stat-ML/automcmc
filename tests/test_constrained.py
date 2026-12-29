@@ -549,7 +549,11 @@ class TestConstrained(unittest.TestCase):
         # impose grid to avoid being fooled by constant data
         angles = jnp.arctan2(samples[:,:,0],samples[:,:,1]).flatten()
         hist = jnp.histogram(angles,bins=jnp.linspace(-jnp.pi, jnp.pi, 11))
-        self.assertTrue(jnp.allclose(hist[0], angles.size/10, rtol=0.1))
+        expected = angles.size/10
+        self.assertTrue(
+            jnp.allclose(hist[0], expected, rtol=0.1),
+            f"histogram={hist[0]}\nexpected={expected}"
+        )
 
 
     def test_mrna(self):
