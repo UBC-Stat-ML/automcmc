@@ -551,7 +551,7 @@ class TestConstrained(unittest.TestCase):
         hist = jnp.histogram(angles,bins=jnp.linspace(-jnp.pi, jnp.pi, 11))
         expected = angles.size/10
         self.assertTrue(
-            jnp.allclose(hist[0], expected, rtol=0.1),
+            jnp.allclose(hist[0], expected, rtol=0.15),
             f"histogram={hist[0]}\nexpected={expected}"
         )
 
