@@ -315,7 +315,8 @@ class DeterministicScanSliceSampler(SliceSampler):
             self,
             state: AutoMCMCState,
             model_args: tuple,
-            model_kwargs: dict
+            model_kwargs: dict,
+            do_adapt_after_step: bool | None
         ) -> AutoMCMCState:
         # shift the one hot direction to target the next dimension
         # Note: we don't need to update log joint after this. See docstring of
@@ -357,7 +358,8 @@ class HitAndRunSliceSampler(SliceSampler):
             self,
             state: AutoMCMCState,
             model_args: tuple,
-            model_kwargs: dict
+            model_kwargs: dict,
+            do_adapt_after_step: bool | None
         ) -> AutoMCMCState:
         # refresh direction and sample along it
         # Note: we don't need to update log joint after refreshing. See

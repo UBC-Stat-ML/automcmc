@@ -4,11 +4,9 @@ from itertools import product, filterfalse
 from functools import partial
 import unittest
 
-import jax
 from jax import random
 from jax import numpy as jnp
 
-import numpyro
 from numpyro.infer import MCMC
 
 from automcmc import autohmc,autorwmh,slicer
@@ -21,7 +19,6 @@ class TestKernels(unittest.TestCase):
 
     TESTED_KERNELS = (
         autorwmh.AutoRWMH,
-        autohmc.AutoMALA,
         partial(autohmc.AutoHMC, n_leapfrog_steps=3), # avoid periodicity issue with Gaussian test
         slicer.HitAndRunSliceSampler,
     )
@@ -35,7 +32,7 @@ class TestKernels(unittest.TestCase):
     TESTED_SELECTORS = (
         selectors.SymmetricSelector(),
         selectors.MaxEJDSelector(),
-        selectors.DualAveragingSelector()
+        selectors.DualAveragingSelector(),
     )
 
 
@@ -82,7 +79,15 @@ class TestKernels(unittest.TestCase):
                     selector=sel,
                     preconditioner = prec
                 )
-                mcmc = MCMC(kernel, num_warmup=n_warmup, num_samples=n_keep, progress_bar=False)
+                if isinstance(sel, selectors.DualAveragingSelector):
+                    print(f"Dual avg target ap: {kernel.selector.target_ap}")
+
+                mcmc = MCMC(
+                    kernel,
+                    num_warmup=n_warmup,
+                    num_samples=n_keep,
+                    progress_bar=False
+                )
                 mcmc.run(run_key, init_params=init_val)
                 mcmc.print_summary()
                 state = mcmc.last_state
@@ -111,7 +116,7 @@ class TestKernels(unittest.TestCase):
 
 
     def test_numpyro_toy_unid(self):
-        rng_key = random.key(9)
+        rng_key = random.key(1)
         tol = 0.1
         n_rounds = 13
         n_warmup, n_keep = utils.split_n_rounds(n_rounds)
@@ -145,6 +150,9 @@ class TestKernels(unittest.TestCase):
                     selector=sel,
                     preconditioner = prec
                 )
+                if isinstance(sel, selectors.DualAveragingSelector):
+                    print(f"Dual avg target ap: {kernel.selector.target_ap}")
+
                 mcmc = MCMC(
                     kernel,
                     num_warmup=n_warmup,

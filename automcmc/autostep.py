@@ -99,16 +99,20 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
 
     def sample_single_chain(
             self,
-            state: AutoMCMCState,
+            state: AutoStepState,
             model_args: tuple,
-            model_kwargs: dict
-        ) -> AutoMCMCState:
+            model_kwargs: dict,
+            do_adapt_after_step: bool | None
+        ) -> AutoStepState:
         """
-        Implements a single step of Algorithm 1 in Biron-Lattes et al. (2024).
+        Implements a single step of the generic AutoStep sampler.
 
         :param state: Current state.
         :param model_args: Arguments provided to the model.
         :param model_kwargs: Keyword arguments provided to the model.
+        :param do_adapt_after_step: Optionally pass a flag to enable or disable
+            after step adaptation. If `None`, it is set according to
+            :meth:`is_adapt_round`.
         :return: The updated state.
         """
         # generate accept key and store the updated master key in the state
@@ -204,12 +208,13 @@ class AutoStep(AutoMCMC, metaclass=ABCMeta):
             counters = new_counters, round_stats = new_stats
         )
 
-        # do any end-of-step adaptation required by the setp size selector
-        is_adapt_round = self.is_adapt_round(
-            utils.current_round(next_state.counters.n_samples)
-        )
-        next_state = self.selector.adapt_after_step(
-            next_state, acc_prob, is_adapt_round
+        # do any end-of-step adaptation required by the step size selector
+        if do_adapt_after_step is None:
+            do_adapt_after_step = self.is_adapt_round(
+                utils.current_round(next_state.counters.n_samples)
+            )
+        next_state = self.selector.maybe_adapt_after_step(
+            next_state, acc_prob, do_adapt_after_step
         )
 
         # maybe do end-of-round adaptation

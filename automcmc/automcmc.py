@@ -137,7 +137,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         selector = selectors.SymmetricSelector(),
         preconditioner = preconditioning.FixedDiagonalPreconditioner(),
         init_inv_temp = None,
-        optimize_init_params = False
+        optimize_init_params = False,
     ):
         self._model = model
         self._potential_fn = potential_fn
@@ -223,8 +223,8 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             in_axes_state = in_axes_builder(initial_state)
             self._step_fn = jax.vmap(
                 self._step_fn,
-                # handle model_args and kwargs
-                in_axes = (in_axes_state, None, None),
+                # handle model_args, kwargs, and do_adapt_after_step flag
+                in_axes = (in_axes_state, None, None, None),
                 # this forces the output Counters to have the required
                 # singleton structure; see
                 # https://github.com/jax-ml/jax/issues/1368#issuecomment-2090435493
@@ -345,28 +345,54 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
 
 
     @abstractmethod
-    def sample_single_chain(self, state, model_args, model_kwargs):
+    def sample_single_chain(
+            self,
+            state: AutoMCMCState,
+            model_args: tuple,
+            model_kwargs: dict,
+            do_adapt_after_step: bool | None
+        ) -> AutoMCMCState:
         """
-        Executes a single step of the Markov chain for a single chain.
-        :class:`AutoMCMC` can then leverage JAX `vmap` to automatically provide
-        vectorized sampling if `MCMC(kernel, ..., chain_method="vectorized",...)`
-        is used.
+        Execute a single step of the sampler.
 
         .. important:: Implementations may assume that the `state` argument has
             all fresh buffers. Likewise, implementations must enforce that all
             buffers are fresh after a call to this function (even if adaptation
             was carried out in that round!).
 
-        :param state: Initial `state`.
+        :param state: Current state.
         :param model_args: Arguments provided to the model.
         :param model_kwargs: Keyword arguments provided to the model.
-        :return: Next `state`.
+        :param do_adapt_after_step: Optionally pass a flag to enable or disable
+            after step adaptation. If `None`, it is set according to
+            :meth:`is_adapt_round`.
+        :return: The updated state.
         """
         pass
 
 
-    def sample(self, state, model_args, model_kwargs):
-        return self._step_fn(state, model_args, model_kwargs)
+    def sample(
+            self,
+            state: AutoMCMCState,
+            model_args: tuple,
+            model_kwargs: dict,
+            do_adapt_after_step: bool | None = None
+        ) -> AutoMCMCState:
+        """
+        Execute a single step of the sampler, automatically vectorizing the
+        call if requested via `chain_method="vectorized"`.
+
+        :param state: Current state.
+        :param model_args: Arguments provided to the model.
+        :param model_kwargs: Keyword arguments provided to the model.
+        :param do_adapt_after_step: Optionally pass a flag to enable or disable
+            after step adaptation. Default is `None`, in which case adaptation
+            is set according to :meth:`is_adapt_round`.
+        :return: The updated state.
+        """
+        return self._step_fn(
+            state, model_args, model_kwargs, do_adapt_after_step
+        )
 
 
     def get_diagnostics_str(self, state):
@@ -499,13 +525,12 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         counters = state.counters
         n_samples_in_round = counters.round_step
 
-        # set the average step size of the prev round as the new base step size
-        # use the same smoothing as for the preconditioner
+        # adapt step size
         new_base_step_size = self.selector.adapt_base_step_size_after_round(
             base_step_size, round_stats.step_size_stats
         )
 
-        # adapt the preconditioner
+        # adapt preconditioner
         new_base_precond_state = preconditioning.adapt_base_precond_state(
             base_precond_state, round_stats, n_samples_in_round
         )
@@ -542,11 +567,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
         return self.update_kinetic_energy(self.refresh_aux_vars(state))
 
 
-    def maybe_adapt_after_round(
-            self,
-            state: AutoMCMCState,
-            force: bool = False
-        ) -> AutoMCMCState:
+    def maybe_adapt_after_round(self, state: AutoMCMCState) -> AutoMCMCState:
         """
         Round-based adaptation.
 
@@ -561,7 +582,7 @@ class AutoMCMC(numpyro.infer.mcmc.MCMCKernel, metaclass=ABCMeta):
             # note: fields in `state.counters` are guaranteed to be singletons
             # under vectorized sampling, so this `lax.cond` (lazy eval) is NOT
             # replaced by a `lax.select` (eager eval) in that setting.
-            force or self.is_time_to_adapt(state.counters),
+            self.is_time_to_adapt(state.counters),
             self.adapt_after_round,
             numpyro.util.identity,
             state

@@ -172,7 +172,10 @@ class TestAutoHMC(unittest.TestCase):
                     jnp.allclose(sample_means, long_run_means, rtol=rtol),
                     f"sample_mean={sample_means}\nlong_run_means={long_run_means}"
                 )
-                self.assertTrue(jnp.allclose(sample_stds, long_run_sds, rtol=rtol))
+                self.assertTrue(
+                    jnp.allclose(sample_stds, long_run_sds, rtol=rtol),
+                    f"sample_stds={sample_stds}\nlong_run_sds={long_run_sds}"
+                )
 
 if __name__ == '__main__':
     unittest.main()

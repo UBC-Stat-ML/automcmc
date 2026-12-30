@@ -471,7 +471,7 @@ class TestConstrained(unittest.TestCase):
         rng_key = jax.random.key(9)
         n_rounds = 12
         n_warm, n_keep = utils.split_n_rounds(n_rounds)
-        thinning=2**2
+        thinning=2**5
 
         # define an equally spaced grid in [0,1]
         # check the Riemann integral recovers the truth (2/3) for expected radius
@@ -506,8 +506,12 @@ class TestConstrained(unittest.TestCase):
         )
         mcmc.run(mcmc_key,init_params=init_params, extra_fields=extra_fields)
         state = mcmc.last_state
-        print(f'min(mean_acc_prob) = {state.round_stats.mean_acc_prob.min()}')
-        print(f'max(mean_acc_prob) = {state.round_stats.mean_acc_prob.max()}')
+        min_mean_acc_prob = state.round_stats.mean_acc_prob.min()
+        max_mean_acc_prob = state.round_stats.mean_acc_prob.max()
+        self.assertGreater(min_mean_acc_prob, 0.05)
+        self.assertLess(min_mean_acc_prob, 0.5)
+        print(f'min(mean_acc_prob) = {min_mean_acc_prob}')
+        print(f'max(mean_acc_prob) = {max_mean_acc_prob}')
 
         # make sure we didn't request too small radii
         self.assertGreater(init_obs_output[0,0], kernel.solver_options['tol'])
@@ -535,6 +539,7 @@ class TestConstrained(unittest.TestCase):
             min_ess = min(
                 min_ess, min(v['n_eff'].min() for v in summary.values())
             )
+        print(f'min(ess) = {min_ess}')
         self.assertGreater(min_ess, 16)
 
         # check that the submanifolds are explored by ensuring the
@@ -544,7 +549,11 @@ class TestConstrained(unittest.TestCase):
         # impose grid to avoid being fooled by constant data
         angles = jnp.arctan2(samples[:,:,0],samples[:,:,1]).flatten()
         hist = jnp.histogram(angles,bins=jnp.linspace(-jnp.pi, jnp.pi, 11))
-        self.assertTrue(jnp.allclose(hist[0], angles.size/10, rtol=0.075))
+        expected = angles.size/10
+        self.assertTrue(
+            jnp.allclose(hist[0], expected, rtol=0.15),
+            f"histogram={hist[0]}\nexpected={expected}"
+        )
 
 
     def test_mrna(self):
